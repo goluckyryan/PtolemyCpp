@@ -208,6 +208,8 @@ void Reaction::clearChannel(int channelIndex)
         rC0    = undefValue;
         rC     = undefValue;
     }
+    if (reaction.internalState.wasSet[10]) rcProj   = undefValue;
+    if (reaction.internalState.wasSet[11]) rcTarget = undefValue;
     // 12..16,29; source_potentials only writes 1..9). Both guards always false.
     if (reaction.internalState.wasSet[12]) jProj     = reaction.internalState.notDefSentinel;
     if (reaction.internalState.wasSet[13]) J      = reaction.internalState.notDefSentinel;

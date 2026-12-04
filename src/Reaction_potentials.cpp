@@ -152,6 +152,54 @@ void Reaction::makePotential(int channelIndexIn, int& returnCode)
 
 
 // ============================================================================
+// REQUIV — radius of the uniform charge distribution with the same rms radius
+// as the Fermi distribution that fits electron scattering (Fortran REQUIV,
+// MHM 4/25/76):
+//   A > 16:      Bohr-Mottelson Fermi shape, rms radius integrated numerically;
+//   3 <= A <= 16: Landolt-Bornstein values (3He: 2.37 fm);
+//   A < 3:       0.
+// The Fortran constants without a D exponent are single precision; they are
+// kept as float literals so the result is bit-identical.
+// ============================================================================
+static void equivalentChargeRadius(double& rEq, double& r0Eq, int iz, int ia)
+{
+    static const double rmsR[14] = {
+        2.18f, 2.16f, 2.67f, 3.22f, 3.13f, 3.1f, 3.12f, 3.16f, 3.12f, 3.17f, 2.99f,
+        3.18f, 3.35f, 3.54f };
+    const double a = ia;
+    const double aCube = std::pow(a, 1.0 / 3.0);
+    if (ia <= 16) {
+        if (iz == 2 && ia == 3)  rEq = 2.37f;
+        else if (ia < 3)         rEq = 0;
+        else                     rEq = rmsR[ia - 3];
+    } else {
+        const double eps = 1.0e-08;
+        const int nSteps = 40;
+        const double rc = 1.12f * aCube - .86f / aCube;
+        const double diff = .54;
+        const double rTop = rc + diff * std::log(1.0 / eps);
+        const double h = rTop / nSteps;
+        double xNorm = 0, rSq = 0;
+        double exFac = std::exp(-rc / diff);
+        const double dEx = std::exp(h / diff);
+        double r = 0;
+        do {
+            double wt = 1;
+            if (r == 0 || r == rTop) wt = .5;
+            const double r2 = r * r;
+            const double r4 = r2 * r2;
+            const double exF = 1 / (1 + exFac);
+            xNorm += r2 * exF * wt;
+            rSq += r4 * exF * wt;
+            r += h;
+            exFac *= dEx;
+        } while (r <= rTop);
+        rEq = std::sqrt((5 * rSq) / (3 * xNorm));
+    }
+    r0Eq = rEq / aCube;
+}
+
+// ============================================================================
 // SETPOT — Sets up potential parameters for a single channel
 // (large routine: 447 lines of Fortran)
 // ============================================================================
@@ -248,21 +296,55 @@ bool Reaction::setupOpticalPotential()
 
     // Coulomb
     if (reaction.charges.zProj != NOTDEF_INT && reaction.charges.zTarget != NOTDEF_INT) {
-        if (reaction.opticalPotentialParams.rC0 != reaction.internalState.undefValue) {
-            reaction.opticalPotentialParams.rC = reaction.opticalPotentialParams.rC0 * reaction.internalState.r0Mass;
-        } else if (reaction.opticalPotentialParams.rC == reaction.internalState.undefValue) {
-            reaction.opticalPotentialParams.rC = 1.0;
+        auto& p = reaction.opticalPotentialParams;
+        auto& m = reaction.masses;
+        const double undef = reaction.internalState.undefValue;
+        const int next = reaction.flags.hasNextBlock;
+        // hasNextBlock: 1/2 = projectile/target bound state, 3/4 = incoming/
+        // outgoing scattering, 6 = elastic (Fortran NEXT; 21 is unused here).
+        const bool scattering = (next == 3 || next == 4 || next == 6);
+        if (p.rC0 != undef) {
+            p.rC = p.rC0 * reaction.internalState.r0Mass;
+        } else if (p.rC == undef) {
+            // Fortran: RC = 1 placeholder (fine for zero charge product).
+            p.rC = 1.0;
             reaction.internalState.wasSet[9] = TRUE_F;
-            // Check if folded Coulomb needed
-            // hasNextBlock∈{0,1,2,3,4,6} per InputParser — the `!= 21` guard from
-            // the Fortran days is dead. Folded-Coulomb requires hasNextBlock to
-            // name a bound-state phase (3/4/6), not a projectile/target
-            // optical setup (0/1/2).
-            if (reaction.charges.zProj * reaction.charges.zTarget != 0 &&
-                reaction.flags.hasNextBlock != 3 && reaction.flags.hasNextBlock != 4 && reaction.flags.hasNextBlock != 6) {
-                std::printf("\n**** RC OR RC0 MUST BE DEFINED FOR BS.\n");
-                ok = false;
+            if (reaction.charges.zProj * reaction.charges.zTarget != 0) {
+                if (!scattering) {
+                    std::printf("\n**** RC OR RC0 MUST BE DEFINED FOR BS.\n");
+                    p.rC0 = undef;
+                    p.rC = undef;
+                    reaction.internalState.wasSet[9] = FALSE_F;
+                    ok = false;
+                } else {
+                    // Neither RC nor RC0: folded Coulomb, RC = RCP + RCT, each
+                    // from RC0P/RC0T or the equivalent uniform charge radius.
+                    if (m.rc0Proj != undef) {
+                        m.rcProj = m.rc0Proj * std::pow(m.massProj, 1.0 / 3.0);
+                    } else if (m.rcProj == undef) {
+                        equivalentChargeRadius(m.rcProj, m.rc0Proj, reaction.charges.zProj,
+                                               (int)(m.massProj + .5));
+                        m.rc0Proj = undef;
+                        reaction.internalState.wasSet[10] = TRUE_F;
+                    }
+                    if (m.rc0Target != undef) {
+                        m.rcTarget = m.rc0Target * std::pow(m.massTgt, 1.0 / 3.0);
+                    } else if (m.rcTarget == undef) {
+                        equivalentChargeRadius(m.rcTarget, m.rc0Target, reaction.charges.zTarget,
+                                               (int)(m.massTgt + .5));
+                        m.rc0Target = undef;
+                        reaction.internalState.wasSet[11] = TRUE_F;
+                    }
+                    p.rC = m.rcProj + m.rcTarget;
+                    return ok;
+                }
             }
+        }
+        // RC given (or zero charge): scattering channels use the point-sphere
+        // form, RCP = 0, RCT = RC (Fortran label 700; USETARGET not supported).
+        if (scattering) {
+            m.rcProj = 0;
+            m.rcTarget = p.rC;
         }
     } else {
         std::printf("\n**** ZP AND ZT MUST ALWAYS BE DEFINED.\n");
