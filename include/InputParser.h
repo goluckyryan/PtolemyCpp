@@ -137,6 +137,8 @@ struct ParsedInput {
 
     // Inelastic (not used for d,p but keep for completeness)
     double belx  = 0.0;
+    double beta  = 0.0;          // BETA= / BETANUCL= (nuclear deformation, Fortran DEFINE 'BETA')
+    bool   hasBeta = false;
 
     // Reaction type flags. Inelastic-vs-transfer dispatch happens in
     // dispatchCalculation by inspecting parameterSet names, not via parsed flags.
@@ -179,6 +181,9 @@ public:
     // (Elastic / Inelastic / Transfer) based on parsed flags. Returns the
     // bool from the chosen calculate() method.
     bool dispatchCalculation(Reaction& reaction) const;
+    // Inelastic DWBA, as Fortran decides it: no particle transferred (a == b on the
+    // REACTION line) or any deformation keyword (BETA, BELX, BETACOUL) given.
+    static bool isInelasticDeck(const ParsedInput& d);
 
     // Apply parsed values to the reaction's COMMON-derived structs.
     // Must be called after parse() succeeds.

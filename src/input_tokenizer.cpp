@@ -341,25 +341,17 @@ void mScan(int keyEx, int& tokenCode, char8& charValue, double& value, int& intV
 // Uses enum dispatch pattern. NXINT/NXVALF/NXHINT/FITKEY entries deleted
 // ============================================================================
 
-// Helper: read next card on tokenCode==-8, echo if requested. Returns true to
-// continue scanning, false to return EOF (1) from caller.
+// Helper: called on tokenCode==-8 (end of the stuffed card). Always returns
+// false, so the caller reports EOF (1) and the value list ends there.
+//
+// Fortran read the next card from the input deck here. In PtolemyCpp the whole
+// deck is read by InputParser before any of this runs, and values are handed
+// over one card at a time with stuffInpbuf(); there is never a "next card".
+// Reading stdin here used to give EOF only when the deck itself came from
+// stdin (already consumed). With a file argument and an open stdin (a
+// terminal), DEFINE of BELX/BETA blocked waiting for keyboard input.
 static bool nxintReadCard() {
-    char line[201];
-    if (std::fgets(line, sizeof(line), stdin) == nullptr) return false;
-    int len = (int)std::strlen(line);
-    if (len > 0 && line[len-1] == '\n') { line[--len] = '\0'; }
-    if (len > iBufSize) len = iBufSize;
-    for (int i = 1; i <= len; i++) inputBuffer.iBuf[i] = line[i-1];
-    for (int i = len + 1; i <= iBufSize; i++) inputBuffer.iBuf[i] = ' ';
-    for (inputBuffer.nOch = iBufSize; inputBuffer.nOch >= 1; inputBuffer.nOch--) {
-        if (inputBuffer.iBuf[inputBuffer.nOch] != ' ') break;
-    }
-    if (inputBuffer.nOch < 1) inputBuffer.nOch = 1;
-    inputBuffer.inCh = 1;
-    std::printf("0INPUT... ");
-    for (int i = 1; i <= inputBuffer.nOch; i++) std::printf("%c", inputBuffer.iBuf[i]);
-    std::printf("\n");
-    return true;
+    return false;
 }
 
 // nxValue — read next numeric value from input buffer.

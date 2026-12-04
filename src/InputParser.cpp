@@ -2,6 +2,7 @@
 // applies them to the reaction's COMMON-derived structs.
 
 #include "InputParser.h"
+#include <regex>
 #include "ptolemy_types.h"
 #include "Reaction.h"
 #include "Elastic.h"
@@ -376,6 +377,18 @@ bool InputParser::parseLine(const std::string& raw) {
     clean = trim(clean);
     if (clean.empty()) return true;
 
+    // ---- R0TARGET switch: Fortran accepts it on any line, in any block ----
+    // (SOLARIS InFileCreator and DwbaInputExpander write it on its own line
+    // after CHANNEL, where it used to be swallowed by the INCOMING parser.)
+    {
+        static const std::regex r0t("\\bR0TARG(ET)?\\b", std::regex::icase);
+        if (std::regex_search(clean, r0t)) {
+            d_.r0Target = true;
+            clean = trim(std::regex_replace(clean, r0t, " "));
+            if (clean.empty()) return true;
+        }
+    }
+
     std::string u = toUpper(clean);
     auto toks = tokenize(clean);
     if (toks.empty()) return true;
@@ -531,7 +544,7 @@ bool InputParser::parseLine(const std::string& raw) {
         static const char* globalOnly[] = {
             "ELAB", "ECM", "ANGLEMIN", "ANGLEMAX", "ANGLESTEP", "ANGLESTE",
             "LMAX", "LMIN", "LSTEP", "MAXLEXTRAP", "LMAXADD",
-            "ASYMPTOPIA", "STEPSPER", "JBIGA", "BELX", "BETACOUL",
+            "ASYMPTOPIA", "STEPSPER", "JBIGA", "BELX", "BETACOUL", "BETA", "BETANUCL",
             "SPFACT", "SPFACP", "PRINT", nullptr
         };
         for (int gi = 0; globalOnly[gi]; gi++) {
@@ -843,6 +856,8 @@ bool InputParser::parseGlobalKeyvals(const std::string& raw) {
         if (getDouble(tok, "ANGLESTE",   dv)) { d_.angleStep = dv; d_.hasAngleStep = true; continue; }
         if (getDouble(tok, "BELX",       dv)) { d_.belx       = dv; continue; }
         if (getDouble(tok, "BETACOUL",   dv)) { d_.betaCoul   = dv; continue; }
+        if (getDouble(tok, "BETA",       dv)) { d_.beta = dv; d_.hasBeta = true; continue; }
+        if (getDouble(tok, "BETANUCL",   dv)) { d_.beta = dv; d_.hasBeta = true; continue; }
         if (getDouble(tok, "SPFACT",     dv)) { d_.spFactor     = dv; continue; }
         if (getDouble(tok, "SPFACP",     dv)) { d_.spFactorProj     = dv; continue; }
 
@@ -868,6 +883,8 @@ bool InputParser::parseGlobalKeyvals(const std::string& raw) {
         if (tryBareDouble("ANGLEMAX",   d_.angleMax))  { d_.hasAngleMax   = true; continue; }
         if (tryBareDouble("ANGLESTEP",  d_.angleStep)) { d_.hasAngleStep = true; continue; }
         if (tryBareDouble("BELX",       d_.belx))       continue;
+        if (tryBareDouble("BETA",       d_.beta))     { d_.hasBeta = true; continue; }
+        if (tryBareDouble("BETANUCL",   d_.beta))     { d_.hasBeta = true; continue; }
         if (tryBareInteger("LMAX",       d_.lMax))       continue;
         if (tryBareInteger("LMIN",       d_.lMin))       continue;
         if (tryBareInteger("LSTEP",      d_.lStep))      continue;
@@ -1170,13 +1187,24 @@ void InputParser::applyToCommons(Reaction& reaction) {
     //              → CLRCHN(3) → reaction.setChannel(4) → SETPOT → WAVSET → CLRCHN(4)
     //              → then computes INGRST→ANGSET→COULST→INRDIN→LINTRP→XSECTN
     // =======================================================================
-    if (d.belx > 0.0) {
+    if (isInelasticDeck(d)) {
         reaction.flags.problemType = 22;   // inelastic
         reaction.internalState.iDone  = 0;
 
+        // BETA (nuclear deformation) — DEFINE-style, looked up as NAMLOC("BETA").
+        if (d.hasBeta) {
+            char buf[32];
+            std::snprintf(buf, sizeof(buf), "%.10g", d.beta);
+            stuffInpbuf(buf);
+            char8 betaName("BETA    ");
+            InputParser::defineArray(betaName, reaction);
+        }
+
         // Store BELX deformation parameter in allocator pool (CONTRL does DEFINE).
         // DEFINE reads values from INPBUF via nxValue.
-        {
+        // Undefined BETA/BELX/BETACOUL fall back to Fortran's defaults in the
+        // inelastic grid setup (BETA = 1 with a warning).
+        if (d.belx > 0.0) {
             char buf[32];
             std::snprintf(buf, sizeof(buf), "%.10g", d.belx);
             stuffInpbuf(buf);
@@ -1345,12 +1373,25 @@ void InputParser::applyToCommons(Reaction& reaction) {
 //
 // Selection rules (matched the legacy ptolemy_main dispatch):
 //   isElastic    → Elastic            (single-channel ELASTIC SCATTERING)
-//   BELX > 0.0   → InelasticReaction  (inelastic DWBA)
+//   isInelasticDeck → InelasticReaction  (inelastic DWBA)
 //   default      → Transfer           (DWBA pickup/transfer)
 // ============================================================================
+bool InputParser::isInelasticDeck(const ParsedInput& d) {
+    if (d.isElastic) return false;
+    if (d.belx > 0.0 || d.hasBeta || d.betaCoul > 0.0) return true;
+    // a(x,y)b with x == y: no transfer, so inelastic (Fortran: ISTRIP == 0).
+    const std::string& r = d.reactionLine;
+    size_t lp = r.find('('), cm = r.find(',', lp), rp = r.find(')', cm);
+    if (lp == std::string::npos || cm == std::string::npos || rp == std::string::npos)
+        return false;
+    std::string a = toUpper(trim(r.substr(lp + 1, cm - lp - 1)));
+    std::string b = toUpper(trim(r.substr(cm + 1, rp - cm - 1)));
+    return !a.empty() && a == b;
+}
+
 bool InputParser::dispatchCalculation(Reaction& reaction) const {
     if (d_.isElastic) return Elastic(reaction).calculate();
-    if (d_.belx > 0.0) return InelasticReaction(reaction).calculate();
+    if (isInelasticDeck(d_)) return InelasticReaction(reaction).calculate();
     return Transfer(reaction).calculate();
 }
 
