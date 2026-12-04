@@ -94,6 +94,8 @@ struct ParsedInput {
         bool hasA    = false;
         bool hasVSO  = false;  bool hasRSO0 = false;  bool hasASO  = false;
         bool hasRC0  = false;  bool hasRC   = false;  bool hasE    = false;
+        double param[5] = {0,0,0,0,0};   // PARAM1..PARAM5 (linkule params, e.g. phiffer rho/alpha)
+        bool   hasParam[5] = {false,false,false,false,false};
         std::string wavefunction; // "av18", "rcwfn", "phiffer", or ""
         bool   set     = false;  // true if the block was present in input
     };

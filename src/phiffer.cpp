@@ -100,12 +100,12 @@ void PhifferLinkulePlugin::run(char8 alias, int* /*linkuleInts*/, int potType, i
             return;
         }
         if (rc == undef) rc = rv;
-        rhowb = reaction.linkuleParams.PARAM_arr[1];
-        alphawb = reaction.linkuleParams.PARAM_arr[2];
+        rhowb = reaction.linkuleParams.PARAM_arr[0];
+        alphawb = reaction.linkuleParams.PARAM_arr[1];
         if (alphawb == undef) alphawb = 0.0;
         if (alphawb == 0.0) rhowb = 1.0;
         if (rhowb == undef) {
-            printf(" rho(wb) undefined, rho, alpha: %g %g\n", reaction.linkuleParams.PARAM_arr[1], reaction.linkuleParams.PARAM_arr[2]);
+            printf(" rho(wb) undefined, rho, alpha: %g %g\n", reaction.linkuleParams.PARAM_arr[0], reaction.linkuleParams.PARAM_arr[1]);
             callStatus = -1;
             return;
         }

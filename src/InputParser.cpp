@@ -675,6 +675,21 @@ bool InputParser::parseKeyvals(const std::string& raw, ParsedInput::BSParams& bs
         if (getDouble(tok, "RC0",  dv)) { bs.rC0  = dv; bs.hasRC0  = true; continue; }
         if (getDouble(tok, "E",    dv)) { bs.E    = dv; bs.hasE    = true; continue; }
 
+        {
+            bool got = false;
+            for (int k = 0; k < 5 && !got; k++) {
+                std::string key = "PARAM" + std::to_string(k + 1);
+                if (getDouble(tok, key, dv)) { bs.param[k] = dv; bs.hasParam[k] = true; got = true; }
+                else if (isBareKey(tok, key) && i + 1 < toks.size()) {
+                    try { bs.param[k] = std::stod(toks[i+1]); bs.hasParam[k] = true; i++; got = true; } catch (...) {}
+                }
+            }
+            if (got) continue;
+        }
+        // SPFACP / SPFACT are global keywords in Fortran: valid inside a
+        // PROJECTILE/TARGET block too (SOLARIS puts spfacp= on the phiffer line).
+        if (getDouble(tok, "SPFACP", dv)) { d_.spFactorProj = dv; continue; }
+        if (getDouble(tok, "SPFACT", dv)) { d_.spFactor     = dv; continue; }
         if (getInt(tok, "L",     iv)) { bs.l     = iv; continue; }
         if (getInt(tok, "NODES", iv)) { bs.nodes = iv; continue; }
 
@@ -980,6 +995,8 @@ static void setBSparams(const ParsedInput::BSParams& bs, Reaction& reaction) {
     if (bs.hasVSO)  reaction.opticalPotentialParams.vSo = bs.vSo;
     if (bs.hasRSO0) reaction.opticalPotentialParams.rSo0= bs.rSo0;
     if (bs.hasASO)  reaction.opticalPotentialParams.aSo = bs.aSo;
+    for (int k = 0; k < 5; k++)
+        if (bs.hasParam[k]) reaction.linkuleParams.PARAM_arr[k] = bs.param[k];
     if (bs.hasRC0) {
         reaction.opticalPotentialParams.rC0 = bs.rC0;
     } else if (bs.hasRC) {
