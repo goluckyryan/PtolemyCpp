@@ -2,7 +2,7 @@
 // applies them to the reaction's COMMON-derived structs.
 
 #include "InputParser.h"
-#include <regex>
+#include "KeywordTable.h"
 #include "ptolemy_types.h"
 #include "Reaction.h"
 #include "Elastic.h"
@@ -72,6 +72,11 @@ std::vector<std::string> InputParser::tokenize(const std::string& s) {
             // Merge: "KEY" + "=" + "VALUE" → "KEY=VALUE"
             toks.push_back(rawToks[i] + "=" + rawToks[i+2]);
             i += 2;
+        } else if (i + 1 < rawToks.size() && rawToks[i+1].size() > 1 && rawToks[i+1][0] == '=' &&
+                   rawToks[i].find('=') == std::string::npos) {
+            // "KEY" + "=VALUE" → "KEY=VALUE"
+            toks.push_back(rawToks[i] + rawToks[i+1]);
+            i += 1;
         } else if (i + 1 < rawToks.size() && rawToks[i+1] == "=") {
             // "KEY" + "=" with no following value → bare "KEY="
             toks.push_back(rawToks[i] + "=");
@@ -95,11 +100,13 @@ std::string InputParser::joinTokensFrom(const std::vector<std::string>& toks, si
 
 // Try to match "KEY=VALUE" in a single token (case-insensitive).
 // Also accepts "KEY=" with empty value (trailing '=') — caller handles next-token fallback.
+// Keys are compared the Fortran way (first 8 characters, synonyms resolved), so
+// ASYMPTOPIA=/ASYMPTOP= and VR=/V= are the same keyword.
 bool InputParser::matchKeyValue(const std::string& tok, const std::string& key, std::string& valStr) {
-    std::string u = toUpper(tok);
-    std::string k = toUpper(key) + "=";
-    if (u.rfind(k, 0) != 0) return false;
-    valStr = tok.substr(k.size());
+    size_t eq = tok.find('=');
+    if (eq == std::string::npos || eq == 0) return false;
+    if (KeywordTable::canonical(tok.substr(0, eq)) != KeywordTable::canonical(key)) return false;
+    valStr = tok.substr(eq + 1);
     return !valStr.empty();  // bare "KEY=" needs next-token
 }
 
@@ -119,9 +126,8 @@ bool InputParser::getInt(const std::string& tok, const std::string& key, int& ou
 
 // Check if tok is exactly "KEY=" (bare equals, value follows in next token)
 bool InputParser::isBareKey(const std::string& tok, const std::string& key) {
-    std::string u = toUpper(tok);
-    std::string k = toUpper(key) + "=";
-    return (u == k);
+    if (tok.size() < 2 || tok.back() != '=' || tok.find('=') != tok.size() - 1) return false;
+    return KeywordTable::canonical(tok.substr(0, tok.size() - 1)) == KeywordTable::canonical(key);
 }
 
 // Parse half-integer spin, e.g. "3/2-" → twoJ=3 (parity discarded).
@@ -168,6 +174,7 @@ bool InputParser::parse(std::istream& f) {
         // comment lines ($ and ! are Ptolemy comment chars; # also)
         if (tl[0] == '!' || tl[0] == '#' || tl[0] == '$') continue;
 
+        lineNo_ = lineNo;
         if (!parseLine(tl)) {
             std::fprintf(stderr, "InputParser: error at line %d: %s\n", lineNo, tl.c_str());
             // non-fatal — keep going
@@ -377,16 +384,23 @@ bool InputParser::parseLine(const std::string& raw) {
     clean = trim(clean);
     if (clean.empty()) return true;
 
-    // ---- R0TARGET switch: Fortran accepts it on any line, in any block ----
-    // (SOLARIS InFileCreator and DwbaInputExpander write it on its own line
-    // after CHANNEL, where it used to be swallowed by the INCOMING parser.)
-    {
-        static const std::regex r0t("\\bR0TARG(ET)?\\b", std::regex::icase);
-        if (std::regex_search(clean, r0t)) {
-            d_.r0Target = true;
-            clean = trim(std::regex_replace(clean, r0t, " "));
-            if (clean.empty()) return true;
+    // Lines of numbers that belong to a preceding ALLOCATE/DATA/BETAP/BETAT.
+    if (skipValueLines_) {
+        auto vt = tokenize(clean);
+        bool allValues = !vt.empty();
+        for (const auto& t : vt) {
+            char c = t[0];
+            if (!(std::isdigit((unsigned char)c) || c == '.' || c == '-' || c == '+')) { allValues = false; break; }
         }
+        if (allValues) return true;
+        skipValueLines_ = false;
+    }
+
+    // Continuation of a skipped coupled-channels argument list.
+    if (skipParenDepth_ > 0) {
+        for (char c : clean) skipParenDepth_ += (c == '(') - (c == ')');
+        if (skipParenDepth_ < 0) skipParenDepth_ = 0;
+        return true;
     }
 
     std::string u = toUpper(clean);
@@ -394,16 +408,12 @@ bool InputParser::parseLine(const std::string& raw) {
     if (toks.empty()) return true;
 
     std::string kw = toUpper(toks[0]);
-
-    // ---- Semicolon or bare ';': end-of-block trigger ----
-    if (kw == ";" || clean == ";") {
-        inBlock_ = false;
-        section_  = Section::TOPLEVEL;
-        return true;
-    }
+    // Fortran's name for the first word (8-char truncation + synonyms), so
+    // e.g. PROJECTILE/PROJECTI/PROJEKTI and REACTION/REAKTION are the same.
+    std::string kc = KeywordTable::canonical(kw);
 
     // ---- RESET ----
-    if (kw == "RESET") {
+    if (kc == "RESET") {
         d_ = ParsedInput{};
         section_ = Section::TOPLEVEL;
         inBlock_ = false;
@@ -421,12 +431,12 @@ bool InputParser::parseLine(const std::string& raw) {
     }
 
     // ---- END / RETURN / QUIT / STOP ----
-    if (kw == "END" || kw == "RETURN" || kw == "QUIT" || kw == "STOP") {
+    if (kc == "RETURN") {
         return true;
     }
 
     // ---- PRINT level ----
-    if (kw == "PRINT") {
+    if (kc == "PRINT" && toks[0].find('=') == std::string::npos) {
         if (toks.size() > 1) {
             try { d_.printLevel = std::stoi(toks[1]); } catch (...) {}
         } else {
@@ -437,7 +447,7 @@ bool InputParser::parseLine(const std::string& raw) {
 
     // ---- CHANNEL: keyword (elastic scattering format) ----
     // Format: "CHANNEL: A + 208PB" or "CHANNEL: P + 208PB"
-    if (kw == "CHANNEL:" || kw == "CHANNEL") {
+    if (kw == "CHANNEL:" || kc == "CHANNEL") {
         // Parse "projectile + target" from the rest
         // toks after CHANNEL: keyword are like: ["A", "+", "208PB"]
         // or after stripping colon from first tok
@@ -460,50 +470,38 @@ bool InputParser::parseLine(const std::string& raw) {
         if (parts.size() >= 1) d_.channelProjectile = toUpper(parts[0]);
         if (parts.size() >= 2) d_.channelTarget       = toUpper(parts[1]);
         // After CHANNEL keyword, top-level OM params belong to INCOMING
-        section_  = Section::INCOMING;
-        inBlock_ = true;
-        d_.incoming.set = true;
+        openBlock(Section::INCOMING);
         d_.isElastic = true;
         return true;
     }
 
     // ---- ELASTIC SCATTERING keyword ----
-    if (u == "ELASTIC SCATTERING" || u == "ELASTIC") {
+    if (u == "ELASTIC SCATTERING" || kc == "ELASTIC") {
         d_.isElastic = true;
         // End of OM params block for elastic
         inBlock_ = false;
         section_  = Section::TOPLEVEL;
-        return true;
+        if (u == "ELASTIC SCATTERING" || toks.size() == 1) return true;
+        return parseTokens(joinTokensFrom(toks, 1));
     }
 
     // ---- Block headers ----
-    if (kw == "PROJECTILE" || kw == "PROJECTI") {
-        section_ = Section::PROJECTILE;
-        inBlock_ = true;
-        d_.projectileBs.set = true;
-        return true;
-    }
-    if (kw == "TARGET" || kw == "ZIELSCHE") {
-        section_ = Section::TARGET;
-        inBlock_ = true;
-        d_.targetBs.set = true;
-        return true;
-    }
-    if (kw == "INCOMING" || kw == "EINGANG") {
-        section_ = Section::INCOMING;
-        inBlock_ = true;
-        d_.incoming.set = true;
-        return true;
-    }
-    if (kw == "OUTGOING" || kw == "AUSGANG") {
-        section_ = Section::OUTGOING;
-        inBlock_ = true;
-        d_.outgoing.set = true;
-        return true;
+    // A header may be followed by keywords on the same line.
+    {
+        Section blk = Section::TOPLEVEL;
+        if (kc == "PROJECTI") blk = Section::PROJECTILE;
+        else if (kc == "TARGET") blk = Section::TARGET;
+        else if (kc == "INCOMING") blk = Section::INCOMING;
+        else if (kc == "OUTGOING") blk = Section::OUTGOING;
+        if (blk != Section::TOPLEVEL) {
+            openBlock(blk);
+            if (toks.size() == 1) return true;
+            return parseTokens(joinTokensFrom(toks, 1));
+        }
     }
 
     // ---- REACTION: line ----
-    if (kw == "REACTION:" || kw == "REACTION" || kw == "REAKTION") {
+    if (kw == "REACTION:" || kc == "REACTION") {
         // rest of line after the keyword
         size_t pos = raw.find(':');
         std::string rest;
@@ -519,54 +517,17 @@ bool InputParser::parseLine(const std::string& raw) {
     }
 
     // ---- PARAMETERSET ----
-    if (kw == "PARAMETERSET" || kw == "PARAMETERE" || kw == "PARAMETER") {
+    if (kc == "PARAMETE") {
         // rest of line
         std::string rest = joinTokensFrom(toks, 1);
         return parseParametersetLine(rest);
     }
 
-    // ---- header: / TITLE: ignored ----
-    if (kw == "HEADER:" || kw == "HEADER" || kw == "TITLE") return true;
+    // ---- header: / TITLE: ignored (free text) ----
+    if (kw == "HEADER:" || kc == "HEADER") return true;
 
-    // ---- ASYMPTOPIA as standalone keyword (not just ASYMPTOPIA=X) ----
-    // Format: "ASYMPTOPIA=35" (handled in global keyvals)
-    // Also handled below in parseGlobalKeyvals via getDouble
-
-    // ---- Dispatch to section parsers ----
-    // Always check for global-only keywords first (eLab, ANGLEMIN, etc.).
-    // These can appear anywhere (e.g. between CHANNEL: and ELASTIC SCATTERING).
-    {
-        // Extract the keyword part of toks[0] (before '=' or full token)
-        std::string uFirst = toUpper(toks[0]);
-        size_t eqPos = uFirst.find('=');
-        if (eqPos != std::string::npos) uFirst = uFirst.substr(0, eqPos);
-        // Known global-only keywords (not valid OM params)
-        static const char* globalOnly[] = {
-            "ELAB", "ECM", "ANGLEMIN", "ANGLEMAX", "ANGLESTEP", "ANGLESTE",
-            "LMAX", "LMIN", "LSTEP", "MAXLEXTRAP", "LMAXADD",
-            "ASYMPTOPIA", "STEPSPER", "JBIGA", "BELX", "BETACOUL", "BETA", "BETANUCL",
-            "SPFACT", "SPFACP", "PRINT", nullptr
-        };
-        for (int gi = 0; globalOnly[gi]; gi++) {
-            if (uFirst == globalOnly[gi]) {
-                return parseGlobalKeyvals(clean);
-            }
-        }
-    }
-
-    switch (section_) {
-        case Section::PROJECTILE:
-            return parseKeyvals(clean, d_.projectileBs);
-        case Section::TARGET:
-            return parseKeyvals(clean, d_.targetBs);
-        case Section::INCOMING:
-            return parseKeyvals(clean, d_.incoming);
-        case Section::OUTGOING:
-            return parseKeyvals(clean, d_.outgoing);
-        case Section::TOPLEVEL:
-        default:
-            return parseGlobalKeyvals(clean);
-    }
+    // ---- everything else: keyword tokens, block-aware ----
+    return parseTokens(clean);
 }
 
 // ============================================================================
@@ -612,54 +573,24 @@ bool InputParser::parseReactionLine(const std::string& rest) {
 }
 
 // ============================================================================
-// parseParametersetLine() — "dpsb r0Target [key=val ...]"
-// Handles: r0Target, lMax=N, lMin=N, lStep=N, maxLExtrap=N, asymptopia=X, lMaxAdditional=N
+// parseParametersetLine() — "dpsb [r0target] [key=val ...]"
+// The set name, then any keywords (handled like any other line).
 // ============================================================================
 bool InputParser::parseParametersetLine(const std::string& rest) {
     auto toks = tokenize(rest);
     if (toks.empty()) return false;
     d_.parameterSet = toUpper(toks[0]);
-    for (size_t i = 1; i < toks.size(); i++) {
-        std::string u = toUpper(toks[i]);
-        if (u == "R0TARGET" || u == "R0TARG") {
-            d_.r0Target = true; continue;
-        }
-        double dv; int iv;
-        if (getDouble(toks[i], "ASYMPTOPIA", dv)) { d_.asymptopia = dv; continue; }
-        if (getInt(toks[i], "LMAX",       iv)) { d_.lMax       = iv; continue; }
-        if (getInt(toks[i], "LMIN",       iv)) { d_.lMin       = iv; continue; }
-        if (getInt(toks[i], "LSTEP",      iv)) { d_.lStep      = iv; continue; }
-        if (getInt(toks[i], "MAXLEXTRAP", iv)) { d_.maxLExtrap = iv; continue; }
-        if (getInt(toks[i], "LMAXADD",   iv)) { d_.lMaxAdditional    = iv; continue; }
-        // Bare key= followed by next token
-        if (isBareKey(toks[i], "ASYMPTOPIA") && i+1 < toks.size()) {
-            try { d_.asymptopia = std::stod(toks[i+1]); i++; } catch (...) {} continue;
-        }
-        if (isBareKey(toks[i], "LMAX") && i+1 < toks.size()) {
-            try { d_.lMax = std::stoi(toks[i+1]); i++; } catch (...) {} continue;
-        }
-        if (isBareKey(toks[i], "LMIN") && i+1 < toks.size()) {
-            try { d_.lMin = std::stoi(toks[i+1]); i++; } catch (...) {} continue;
-        }
-        if (isBareKey(toks[i], "LSTEP") && i+1 < toks.size()) {
-            try { d_.lStep = std::stoi(toks[i+1]); i++; } catch (...) {} continue;
-        }
-        if (isBareKey(toks[i], "MAXLEXTRAP") && i+1 < toks.size()) {
-            try { d_.maxLExtrap = std::stoi(toks[i+1]); i++; } catch (...) {} continue;
-        }
-        if (isBareKey(toks[i], "LMAXADD") && i+1 < toks.size()) {
-            try { d_.lMaxAdditional = std::stoi(toks[i+1]); i++; } catch (...) {} continue;
-        }
-    }
-    return true;
+    // Keywords after the set name come after PARAMETERSET, so they override it.
+    d_.paramsetSeen = true;
+    if (toks.size() == 1) return true;
+    return parseTokens(joinTokensFrom(toks, 1));
 }
 
 // ============================================================================
-// parseKeyvals() — bound state block (PROJECTILE / TARGET)
+// tryBsToken() — one token in a bound-state block (PROJECTILE / TARGET)
 // ============================================================================
-bool InputParser::parseKeyvals(const std::string& raw, ParsedInput::BSParams& bs) {
-    auto toks = tokenize(raw);
-    for (size_t i = 0; i < toks.size(); i++) {
+bool InputParser::tryBsToken(const std::vector<std::string>& toks, size_t& i, ParsedInput::BSParams& bs) {
+    {
         const std::string& tok = toks[i];
         std::string u = toUpper(tok);
         double dv; int iv;
@@ -668,25 +599,26 @@ bool InputParser::parseKeyvals(const std::string& raw, ParsedInput::BSParams& bs
         if (u == "WAVEFUNCTION" || u == "WAVEFUNC" || u == "WAVEF") {
             // next token is the wf type
             if (i + 1 < toks.size()) { bs.wavefunction = toUpper(toks[++i]); }
-            continue;
+            return true;
         }
         if (u == "AV18" || u == "RCWFN") {
-            bs.wavefunction = u; continue;
+            bs.wavefunction = u; return true;
         }
 
-        if (getDouble(tok, "V",    dv)) { bs.V    = dv; bs.hasV    = true; continue; }
-        if (getDouble(tok, "R0",   dv)) { bs.r0   = dv; bs.hasR0   = true; continue; }
+        if (getDouble(tok, "V",    dv)) { bs.V    = dv; bs.hasV    = true; return true; }
+        if (getDouble(tok, "R0",   dv)) { bs.r0   = dv; bs.hasR0   = true; return true; }
         // Backward compat: Fortran syntax uses "R = value" (radius in fm)
-        if (getDouble(tok, "R",    dv)) { bs.r    = dv; bs.hasR    = true; continue; }
+        if (getDouble(tok, "R",    dv)) { bs.r    = dv; bs.hasR    = true; return true; }
         // Backward compat: Fortran PROJECTILE section uses "A = value" for diffuseness
-        if (getDouble(tok, "A",    dv)) { bs.a    = dv; bs.hasA    = true; continue; }
+        if (getDouble(tok, "A",    dv)) { bs.a    = dv; bs.hasA    = true; return true; }
         // Fortran syntax "Rc= value": absolute Coulomb radius in fm (not RC0)
-        if (getDouble(tok, "RC",   dv)) { bs.rC   = dv; bs.hasRC   = true; continue; }
-        if (getDouble(tok, "VSO",  dv)) { bs.vSo  = dv; bs.hasVSO  = true; continue; }
-        if (getDouble(tok, "RSO0", dv)) { bs.rSo0 = dv; bs.hasRSO0 = true; continue; }
-        if (getDouble(tok, "ASO",  dv)) { bs.aSo  = dv; bs.hasASO  = true; continue; }
-        if (getDouble(tok, "RC0",  dv)) { bs.rC0  = dv; bs.hasRC0  = true; continue; }
-        if (getDouble(tok, "E",    dv)) { bs.E    = dv; bs.hasE    = true; continue; }
+        if (getDouble(tok, "RC",   dv)) { bs.rC   = dv; bs.hasRC   = true; return true; }
+        if (getDouble(tok, "VSO",  dv)) { bs.vSo  = dv; bs.hasVSO  = true; return true; }
+        if (getDouble(tok, "RSO0", dv)) { bs.rSo0 = dv; bs.hasRSO0 = true; return true; }
+        if (getDouble(tok, "RSO",  dv)) { bs.rSo  = dv; bs.hasRSO  = true; return true; }
+        if (getDouble(tok, "ASO",  dv)) { bs.aSo  = dv; bs.hasASO  = true; return true; }
+        if (getDouble(tok, "RC0",  dv)) { bs.rC0  = dv; bs.hasRC0  = true; return true; }
+        if (getDouble(tok, "E",    dv)) { bs.E    = dv; bs.hasE    = true; return true; }
 
         {
             bool got = false;
@@ -697,14 +629,14 @@ bool InputParser::parseKeyvals(const std::string& raw, ParsedInput::BSParams& bs
                     try { bs.param[k] = std::stod(toks[i+1]); bs.hasParam[k] = true; i++; got = true; } catch (...) {}
                 }
             }
-            if (got) continue;
+            if (got) return true;
         }
         // SPFACP / SPFACT are global keywords in Fortran: valid inside a
         // PROJECTILE/TARGET block too (SOLARIS puts spfacp= on the phiffer line).
-        if (getDouble(tok, "SPFACP", dv)) { d_.spFactorProj = dv; continue; }
-        if (getDouble(tok, "SPFACT", dv)) { d_.spFactor     = dv; continue; }
-        if (getInt(tok, "L",     iv)) { bs.l     = iv; continue; }
-        if (getInt(tok, "NODES", iv)) { bs.nodes = iv; continue; }
+        if (getDouble(tok, "SPFACP", dv)) { d_.spFactorProj = dv; return true; }
+        if (getDouble(tok, "SPFACT", dv)) { d_.spFactor     = dv; return true; }
+        if (getInt(tok, "L",     iv)) { bs.l     = iv; bs.hasL = true; return true; }
+        if (getInt(tok, "NODES", iv)) { bs.nodes = iv; return true; }
 
         // Handle bare "KEY=" followed by value in next token
         auto tryBareDouble = [&](const std::string& key, double& destination, bool& flag) -> bool {
@@ -719,22 +651,23 @@ bool InputParser::parseKeyvals(const std::string& raw, ParsedInput::BSParams& bs
             }
             return false;
         };
-        if (tryBareDouble("V",    bs.V,    bs.hasV))    continue;
-        if (tryBareDouble("R0",   bs.r0,   bs.hasR0))   continue;
+        if (tryBareDouble("V",    bs.V,    bs.hasV))    return true;
+        if (tryBareDouble("R0",   bs.r0,   bs.hasR0))   return true;
         // Backward compat: Fortran syntax uses "R= value" (radius in fm)
-        if (tryBareDouble("R",    bs.r,    bs.hasR))    continue;
-        if (tryBareDouble("A",    bs.a,    bs.hasA))    continue;
-        if (tryBareDouble("VSO",  bs.vSo,  bs.hasVSO))  continue;
-        if (tryBareDouble("RSO0", bs.rSo0, bs.hasRSO0)) continue;
-        if (tryBareDouble("ASO",  bs.aSo,  bs.hasASO))  continue;
-        if (tryBareDouble("RC0",  bs.rC0,  bs.hasRC0))  continue;
+        if (tryBareDouble("R",    bs.r,    bs.hasR))    return true;
+        if (tryBareDouble("A",    bs.a,    bs.hasA))    return true;
+        if (tryBareDouble("VSO",  bs.vSo,  bs.hasVSO))  return true;
+        if (tryBareDouble("RSO0", bs.rSo0, bs.hasRSO0)) return true;
+        if (tryBareDouble("RSO",  bs.rSo,  bs.hasRSO))  return true;
+        if (tryBareDouble("ASO",  bs.aSo,  bs.hasASO))  return true;
+        if (tryBareDouble("RC0",  bs.rC0,  bs.hasRC0))  return true;
         // Fortran syntax "Rc= value": absolute Coulomb radius in fm (not RC0)
-        if (tryBareDouble("RC",   bs.rC,   bs.hasRC))   continue;
-        if (tryBareDouble("E",    bs.E,    bs.hasE))    continue;
-        if (tryBareInteger("L",     bs.l))      continue;
+        if (tryBareDouble("RC",   bs.rC,   bs.hasRC))   return true;
+        if (tryBareDouble("E",    bs.E,    bs.hasE))    return true;
+        if (tryBareInteger("L",     bs.l))      { bs.hasL = true; return true; }
         // Backward compat: Fortran syntax uses "NODES= value" (also "NODES = value")
-        if (tryBareInteger("NODES", bs.nodes))  continue;
-        if (tryBareInteger("N",     bs.nodes))  continue;  // Fortran also accepts bare N
+        if (tryBareInteger("NODES", bs.nodes))  return true;
+        if (tryBareInteger("N",     bs.nodes))  return true;  // Fortran also accepts bare N
 
         // jp=3/2 or jp=7/2-  (half-integer J); JP= and J= share the same body
         // JP= is the j of the bound nucleon; J= is the total J of the
@@ -749,8 +682,8 @@ bool InputParser::parseKeyvals(const std::string& raw, ParsedInput::BSParams& bs
                 if (parseHalfInt(toUpper(toks[++i]), twoJ)) dest = twoJ / 2.0;
             }
         };
-        if (u.rfind("JP=", 0) == 0) { parseBsJ(u.substr(3), bs.j);      continue; }
-        if (u.rfind("J=",  0) == 0) { parseBsJ(u.substr(2), bs.jTotal); continue; }
+        if (u.rfind("JP=", 0) == 0) { parseBsJ(u.substr(3), bs.j);      return true; }
+        if (u.rfind("J=",  0) == 0) { parseBsJ(u.substr(2), bs.jTotal); return true; }
 
         // JBIGA=1/2+ (spin of the target nucleus, inside the TARGET block)
         if (u.rfind("JBIGA=", 0) == 0) {
@@ -765,40 +698,45 @@ bool InputParser::parseKeyvals(const std::string& raw, ParsedInput::BSParams& bs
                     d_.jBigA = twoJ;
                 }
             }
-            continue;
+            return true;
         }
     }
-
-    return true;
+    return false;
 }
 
 // ============================================================================
-// parseKeyvals() — optical model block (INCOMING / OUTGOING)
+// tryOmToken() — one token in an optical-model block (INCOMING / OUTGOING)
 // Handles both "KEY=VALUE" and "KEY= VALUE" (bare-key + next-token) forms.
 // ============================================================================
-bool InputParser::parseKeyvals(const std::string& raw, ParsedInput::OMParams& om) {
-    auto toks = tokenize(raw);
-    for (size_t i = 0; i < toks.size(); i++) {
+bool InputParser::tryOmToken(const std::vector<std::string>& toks, size_t& i, ParsedInput::OMParams& om) {
+    {
         const std::string& tok = toks[i];
         double dv;
-        if (getDouble(tok, "V",    dv)) { om.V    = dv; om.hasV    = true; continue; }
-        if (getDouble(tok, "R0",   dv)) { om.r0   = dv; om.hasR0   = true; continue; }
-        if (getDouble(tok, "A",    dv)) { om.a    = dv; om.hasA    = true; continue; }
-        if (getDouble(tok, "VI",   dv)) { om.vI   = dv; om.hasVI   = true; continue; }
-        if (getDouble(tok, "RI0",  dv)) { om.rI0  = dv; om.hasRI0  = true; continue; }
-        if (getDouble(tok, "AI",   dv)) { om.aI   = dv; om.hasAI   = true; continue; }
-        if (getDouble(tok, "VSI",  dv)) { om.vSi  = dv; om.hasVSI  = true; continue; }
-        if (getDouble(tok, "rSi0", dv)) { om.rSi0 = dv; om.hasRSI0 = true; continue; }
-        if (getDouble(tok, "ASI",  dv)) { om.aSi  = dv; om.hasASI  = true; continue; }
-        if (getDouble(tok, "VSO",  dv)) { om.vSo  = dv; om.hasVSO  = true; continue; }
-        if (getDouble(tok, "RSO0", dv)) { om.rSo0 = dv; om.hasRSO0 = true; continue; }
-        if (getDouble(tok, "ASO",  dv)) { om.aSo  = dv; om.hasASO  = true; continue; }
-        if (getDouble(tok, "VSOI", dv)) { om.vSoi = dv; om.hasVSOI = true; continue; }
-        if (getDouble(tok, "RSOI0",dv)) { om.rSoi0= dv; om.hasRSOI0= true; continue; }
-        if (getDouble(tok, "ASOI", dv)) { om.aSoi = dv; om.hasASOI = true; continue; }
-        if (getDouble(tok, "RC0",  dv)) { om.rC0  = dv; om.hasRC0  = true; continue; }
+        if (getDouble(tok, "V",    dv)) { om.V    = dv; om.hasV    = true; return true; }
+        if (getDouble(tok, "R0",   dv)) { om.r0   = dv; om.hasR0   = true; return true; }
+        if (getDouble(tok, "A",    dv)) { om.a    = dv; om.hasA    = true; return true; }
+        if (getDouble(tok, "VI",   dv)) { om.vI   = dv; om.hasVI   = true; return true; }
+        if (getDouble(tok, "RI0",  dv)) { om.rI0  = dv; om.hasRI0  = true; return true; }
+        if (getDouble(tok, "AI",   dv)) { om.aI   = dv; om.hasAI   = true; return true; }
+        if (getDouble(tok, "VSI",  dv)) { om.vSi  = dv; om.hasVSI  = true; return true; }
+        if (getDouble(tok, "rSi0", dv)) { om.rSi0 = dv; om.hasRSI0 = true; return true; }
+        if (getDouble(tok, "ASI",  dv)) { om.aSi  = dv; om.hasASI  = true; return true; }
+        if (getDouble(tok, "VSO",  dv)) { om.vSo  = dv; om.hasVSO  = true; return true; }
+        if (getDouble(tok, "RSO0", dv)) { om.rSo0 = dv; om.hasRSO0 = true; return true; }
+        if (getDouble(tok, "ASO",  dv)) { om.aSo  = dv; om.hasASO  = true; return true; }
+        if (getDouble(tok, "VSOI", dv)) { om.vSoi = dv; om.hasVSOI = true; return true; }
+        if (getDouble(tok, "RSOI0",dv)) { om.rSoi0= dv; om.hasRSOI0= true; return true; }
+        if (getDouble(tok, "ASOI", dv)) { om.aSoi = dv; om.hasASOI = true; return true; }
+        if (getDouble(tok, "RC0",  dv)) { om.rC0  = dv; om.hasRC0  = true; return true; }
+        // Absolute radii (fm)
+        if (getDouble(tok, "R",    dv)) { om.r    = dv; om.hasR    = true; return true; }
+        if (getDouble(tok, "RI",   dv)) { om.rI   = dv; om.hasRI   = true; return true; }
+        if (getDouble(tok, "RSI",  dv)) { om.rSi  = dv; om.hasRSI  = true; return true; }
+        if (getDouble(tok, "RSO",  dv)) { om.rSo  = dv; om.hasRSO  = true; return true; }
+        if (getDouble(tok, "RSOI", dv)) { om.rSoi = dv; om.hasRSOI = true; return true; }
+        if (getDouble(tok, "RC",   dv)) { om.rC   = dv; om.hasRC   = true; return true; }
         // Also accept "W" as alias for vI
-        if (getDouble(tok, "W",    dv)) { om.vI   = dv; om.hasVI   = true; continue; }
+        if (getDouble(tok, "W",    dv)) { om.vI   = dv; om.hasVI   = true; return true; }
 
         // Handle bare "KEY=" followed by value in next token
         auto tryBare = [&](const std::string& key, double& destination, bool& flag) -> bool {
@@ -807,59 +745,64 @@ bool InputParser::parseKeyvals(const std::string& raw, ParsedInput::OMParams& om
             }
             return false;
         };
-        if (tryBare("V",    om.V,    om.hasV))    continue;
-        if (tryBare("R0",   om.r0,   om.hasR0))   continue;
-        if (tryBare("A",    om.a,    om.hasA))    continue;
-        if (tryBare("VI",   om.vI,   om.hasVI))   continue;
-        if (tryBare("RI0",  om.rI0,  om.hasRI0))  continue;
-        if (tryBare("AI",   om.aI,   om.hasAI))   continue;
-        if (tryBare("VSI",  om.vSi,  om.hasVSI))  continue;
-        if (tryBare("rSi0", om.rSi0, om.hasRSI0)) continue;
-        if (tryBare("ASI",  om.aSi,  om.hasASI))  continue;
-        if (tryBare("VSO",  om.vSo,  om.hasVSO))  continue;
-        if (tryBare("RSO0", om.rSo0, om.hasRSO0)) continue;
-        if (tryBare("ASO",  om.aSo,  om.hasASO))  continue;
-        if (tryBare("VSOI", om.vSoi, om.hasVSOI)) continue;
-        if (tryBare("RSOI0",om.rSoi0,om.hasRSOI0))continue;
-        if (tryBare("ASOI", om.aSoi, om.hasASOI)) continue;
-        if (tryBare("RC0",  om.rC0,  om.hasRC0))  continue;
-        if (tryBare("W",    om.vI,   om.hasVI))   continue;
+        if (tryBare("V",    om.V,    om.hasV))    return true;
+        if (tryBare("R0",   om.r0,   om.hasR0))   return true;
+        if (tryBare("A",    om.a,    om.hasA))    return true;
+        if (tryBare("VI",   om.vI,   om.hasVI))   return true;
+        if (tryBare("RI0",  om.rI0,  om.hasRI0))  return true;
+        if (tryBare("AI",   om.aI,   om.hasAI))   return true;
+        if (tryBare("VSI",  om.vSi,  om.hasVSI))  return true;
+        if (tryBare("rSi0", om.rSi0, om.hasRSI0)) return true;
+        if (tryBare("ASI",  om.aSi,  om.hasASI))  return true;
+        if (tryBare("VSO",  om.vSo,  om.hasVSO))  return true;
+        if (tryBare("RSO0", om.rSo0, om.hasRSO0)) return true;
+        if (tryBare("ASO",  om.aSo,  om.hasASO))  return true;
+        if (tryBare("VSOI", om.vSoi, om.hasVSOI)) return true;
+        if (tryBare("RSOI0",om.rSoi0,om.hasRSOI0))return true;
+        if (tryBare("ASOI", om.aSoi, om.hasASOI)) return true;
+        if (tryBare("RC0",  om.rC0,  om.hasRC0))  return true;
+        if (tryBare("R",    om.r,    om.hasR))    return true;
+        if (tryBare("RI",   om.rI,   om.hasRI))   return true;
+        if (tryBare("RSI",  om.rSi,  om.hasRSI))  return true;
+        if (tryBare("RSO",  om.rSo,  om.hasRSO))  return true;
+        if (tryBare("RSOI", om.rSoi, om.hasRSOI)) return true;
+        if (tryBare("RC",   om.rC,   om.hasRC))   return true;
+        if (tryBare("W",    om.vI,   om.hasVI))   return true;
     }
-    return true;
+    return false;
 }
 
 // ============================================================================
-// parseGlobalKeyvals() — top-level key=value pairs (lMax, elab, angles, etc.)
-// Handles both "KEY=VALUE" and "KEY= VALUE" (space-split) forms.
+// tryGlobalToken() — one global keyword token (lMax, elab, angles, switches, ...),
+// valid anywhere. Handles both "KEY=VALUE" and "KEY= VALUE" forms.
 // ============================================================================
-bool InputParser::parseGlobalKeyvals(const std::string& raw) {
-    auto toks = tokenize(raw);
-    for (size_t i = 0; i < toks.size(); i++) {
+bool InputParser::tryGlobalToken(const std::vector<std::string>& toks, size_t& i) {
+    {
         const std::string& tok = toks[i];
         std::string u = toUpper(tok);
         double dv; int iv;
 
         // --- Handle "KEY=VALUE" single-token forms ---
-        if (getInt(tok,    "LMAX",       iv)) { d_.lMax       = iv; continue; }
-        if (getInt(tok,    "LMIN",       iv)) { d_.lMin       = iv; continue; }
-        if (getInt(tok,    "LSTEP",      iv)) { d_.lStep      = iv; continue; }
-        if (getInt(tok,    "MAXLEXTRAP", iv)) { d_.maxLExtrap = iv; continue; }
-        if (getInt(tok,    "LMAXADD",   iv)) { d_.lMaxAdditional    = iv; continue; }
-        if (getInt(tok,    "PRINT",      iv)) { d_.printLevel= iv; continue; }
-        if (getDouble(tok, "ASYMPTOPIA", dv)) { d_.asymptopia = dv; continue; }
-        if (getDouble(tok, "STEPSPER",   dv)) { d_.stepsPer   = dv; continue; }
-        if (getDouble(tok, "ELAB",       dv)) { d_.eLab       = dv; continue; }
-        if (getDouble(tok, "ECM",        dv)) { d_.eCm        = dv; continue; }
-        if (getDouble(tok, "ANGLEMIN",   dv)) { d_.angleMin  = dv; d_.hasAngleMin   = true; continue; }
-        if (getDouble(tok, "ANGLEMAX",   dv)) { d_.angleMax  = dv; d_.hasAngleMax   = true; continue; }
-        if (getDouble(tok, "ANGLESTEP",  dv)) { d_.angleStep = dv; d_.hasAngleStep = true; continue; }
-        if (getDouble(tok, "ANGLESTE",   dv)) { d_.angleStep = dv; d_.hasAngleStep = true; continue; }
-        if (getDouble(tok, "BELX",       dv)) { d_.belx       = dv; continue; }
-        if (getDouble(tok, "BETACOUL",   dv)) { d_.betaCoul   = dv; continue; }
-        if (getDouble(tok, "BETA",       dv)) { d_.beta = dv; d_.hasBeta = true; continue; }
-        if (getDouble(tok, "BETANUCL",   dv)) { d_.beta = dv; d_.hasBeta = true; continue; }
-        if (getDouble(tok, "SPFACT",     dv)) { d_.spFactor     = dv; continue; }
-        if (getDouble(tok, "SPFACP",     dv)) { d_.spFactorProj     = dv; continue; }
+        if (getInt(tok,    "LMAX",       iv)) { d_.lMax       = iv; return true; }
+        if (getInt(tok,    "LMIN",       iv)) { d_.lMin       = iv; return true; }
+        if (getInt(tok,    "LSTEP",      iv)) { d_.lStep      = iv; return true; }
+        if (getInt(tok,    "MAXLEXTRAP", iv)) { d_.maxLExtrap = iv; return true; }
+        if (getInt(tok,    "LMAXADD",   iv)) { d_.lMaxAdditional    = iv; return true; }
+        if (getInt(tok,    "PRINT",      iv)) { d_.printLevel= iv; return true; }
+        if (getDouble(tok, "ASYMPTOPIA", dv)) { d_.asymptopia = dv; return true; }
+        if (getDouble(tok, "STEPSPER",   dv)) { d_.stepsPer   = dv; return true; }
+        if (getDouble(tok, "ELAB",       dv)) { d_.eLab       = dv; return true; }
+        if (getDouble(tok, "ECM",        dv)) { d_.eCm        = dv; return true; }
+        if (getDouble(tok, "ANGLEMIN",   dv)) { d_.angleMin  = dv; d_.hasAngleMin   = true; return true; }
+        if (getDouble(tok, "ANGLEMAX",   dv)) { d_.angleMax  = dv; d_.hasAngleMax   = true; return true; }
+        if (getDouble(tok, "ANGLESTEP",  dv)) { d_.angleStep = dv; d_.hasAngleStep = true; return true; }
+        if (getDouble(tok, "ANGLESTE",   dv)) { d_.angleStep = dv; d_.hasAngleStep = true; return true; }
+        if (getDouble(tok, "BELX",       dv)) { d_.belx       = dv; return true; }
+        if (getDouble(tok, "BETACOUL",   dv)) { d_.betaCoul   = dv; return true; }
+        if (getDouble(tok, "BETA",       dv)) { d_.beta = dv; d_.hasBeta = true; return true; }
+        if (getDouble(tok, "BETANUCL",   dv)) { d_.beta = dv; d_.hasBeta = true; return true; }
+        if (getDouble(tok, "SPFACT",     dv)) { d_.spFactor     = dv; return true; }
+        if (getDouble(tok, "SPFACP",     dv)) { d_.spFactorProj     = dv; return true; }
 
         // --- Handle bare "KEY=" followed by value in next token ---
         auto tryBareInteger = [&](const std::string& key, int& destination) -> bool {
@@ -875,33 +818,43 @@ bool InputParser::parseGlobalKeyvals(const std::string& raw) {
             return false;
         };
 
-        if (tryBareDouble("ELAB",       d_.eLab))       continue;
-        if (tryBareDouble("ECM",        d_.eCm))        continue;
-        if (tryBareDouble("ASYMPTOPIA", d_.asymptopia)) continue;
-        if (tryBareDouble("STEPSPER",   d_.stepsPer))   continue;
-        if (tryBareDouble("ANGLEMIN",   d_.angleMin))  { d_.hasAngleMin   = true; continue; }
-        if (tryBareDouble("ANGLEMAX",   d_.angleMax))  { d_.hasAngleMax   = true; continue; }
-        if (tryBareDouble("ANGLESTEP",  d_.angleStep)) { d_.hasAngleStep = true; continue; }
-        if (tryBareDouble("BELX",       d_.belx))       continue;
-        if (tryBareDouble("BETA",       d_.beta))     { d_.hasBeta = true; continue; }
-        if (tryBareDouble("BETANUCL",   d_.beta))     { d_.hasBeta = true; continue; }
-        if (tryBareInteger("LMAX",       d_.lMax))       continue;
-        if (tryBareInteger("LMIN",       d_.lMin))       continue;
-        if (tryBareInteger("LSTEP",      d_.lStep))      continue;
-        if (tryBareInteger("MAXLEXTRAP", d_.maxLExtrap)) continue;
-        if (tryBareInteger("LMAXADD",   d_.lMaxAdditional))    continue;
-        if (tryBareInteger("PRINT",      d_.printLevel)) continue;
+        if (tryBareDouble("ELAB",       d_.eLab))       return true;
+        if (tryBareDouble("ECM",        d_.eCm))        return true;
+        if (tryBareDouble("ASYMPTOPIA", d_.asymptopia)) return true;
+        if (tryBareDouble("STEPSPER",   d_.stepsPer))   return true;
+        if (tryBareDouble("ANGLEMIN",   d_.angleMin))  { d_.hasAngleMin   = true; return true; }
+        if (tryBareDouble("ANGLEMAX",   d_.angleMax))  { d_.hasAngleMax   = true; return true; }
+        if (tryBareDouble("ANGLESTEP",  d_.angleStep)) { d_.hasAngleStep = true; return true; }
+        if (tryBareDouble("BELX",       d_.belx))       return true;
+        if (tryBareDouble("BETA",       d_.beta))     { d_.hasBeta = true; return true; }
+        if (tryBareDouble("BETANUCL",   d_.beta))     { d_.hasBeta = true; return true; }
+        if (tryBareInteger("LMAX",       d_.lMax))       return true;
+        if (tryBareInteger("LMIN",       d_.lMin))       return true;
+        if (tryBareInteger("LSTEP",      d_.lStep))      return true;
+        if (tryBareInteger("MAXLEXTRAP", d_.maxLExtrap)) return true;
+        if (tryBareInteger("LMAXADD",   d_.lMaxAdditional))    return true;
+        if (tryBareInteger("PRINT",      d_.printLevel)) return true;
 
         // --- ASYMPTOPIA as standalone keyword (no '='), value is next token ---
         if (u == "ASYMPTOPIA" && i + 1 < toks.size()) {
             try { d_.asymptopia = std::stod(toks[i+1]); i++; } catch (...) {}
-            continue;
+            return true;
         }
 
-        // LABANGLES / LABANGLE — switch keyword: output angles in lab frame
-        if (u == "LABANGLES" || u == "LABANGLE") {
-            d_.labAngles = true;
-            continue;
+        // Switches handled by PtolemyCpp: angle frame and radius convention.
+        {
+            std::string c = KeywordTable::canonical(tok);
+            if (c == "R0TARG") c = "R0TARGET";   // accepted by older PtolemyCpp decks
+            int number = 0, value = 0;
+            if (tok.find('=') == std::string::npos &&
+                KeywordTable::switchSetting(c, number, value)) {
+                if (number == 16) { d_.outputInLab = value; return true; }   // LABANGLES / CMANGLES
+                // Step commands (GRIDSETUP, RADIALINTEGRALS, LINTERPOLATIONS,
+                // CROSSSECTIONS, ...): Fortran runs one stage at a time on
+                // request; PtolemyCpp always runs every stage, so accept them.
+                if (number == 11 && value >= 10) return true;
+                if (number == 19) { d_.r0Type      = value; return true; }   // R0DEFAULT/R0TARGET/R0SUM/R0MTOT
+            }
         }
 
         // JBIGA=0+ at top level
@@ -911,7 +864,7 @@ bool InputParser::parseGlobalKeyvals(const std::string& raw) {
             if (parseHalfInt(jStr, twoJ)) {
                 d_.jBigA = twoJ;
             }
-            continue;
+            return true;
         }
         // Bare JBIGA= followed by value
         if (u == "JBIGA=" && i + 1 < toks.size()) {
@@ -919,12 +872,256 @@ bool InputParser::parseGlobalKeyvals(const std::string& raw) {
             if (parseHalfInt(toks[i+1], twoJ)) {
                 d_.jBigA = twoJ; i++;
             }
-            continue;
+            return true;
         }
+    }
+    return false;
+}
+
+
+// ============================================================================
+// Token-level parsing (Fortran CONTRL semantics)
+// ============================================================================
+
+namespace {
+bool looksLikeValue(const std::string& t) {
+    if (t.empty()) return false;
+    char c = t[0];
+    return std::isdigit((unsigned char)c) || c == '.' || c == '-' || c == '+';
+}
+
+// Fortran value keywords with no dedicated ParsedInput field, and the
+// Reaction field each one sets (the same fields PARAMETERSET writes).
+// Integer keywords are stored as double and cast when applied.
+struct GenericKey { const char* name; void (*apply)(Reaction&, double); };
+const GenericKey kGenericKeys[] = {
+    {"ACCURACY", [](Reaction& r, double v) { r.integrationGrid.accuracy = v; }},
+    {"INELASAC", [](Reaction& r, double v) { r.integrationGrid.accuracyInel = v; }},
+    {"DWCUTOFF", [](Reaction& r, double v) { r.integrationGrid.dwCutoff = v; }},
+    {"SUMPOINT", [](Reaction& r, double v) { r.integrationGrid.sumDensity = v; }},
+    {"SUMMAX",   [](Reaction& r, double v) { r.integrationGrid.sumMax = v; }},
+    {"SUMMID",   [](Reaction& r, double v) { r.integrationGrid.sumMid = v; }},
+    {"SUMMIN",   [](Reaction& r, double v) { r.integrationGrid.sumMin = v; }},
+    {"STEPSIZE", [](Reaction& r, double v) { r.integrationGrid.stepSize = v; }},
+    {"GAMMASUM", [](Reaction& r, double v) { r.rxn.gammaSum = v; }},
+    {"GAMMADIF", [](Reaction& r, double v) { r.rxn.gammaDif = v; }},
+    {"BOUNDASY", [](Reaction& r, double v) { r.integrationGrid.boundAsy = v; }},
+    {"SCATASYM", [](Reaction& r, double v) { r.integrationGrid.scatAsy = v; }},
+    {"LMINMULT", [](Reaction& r, double v) { r.opticalPotentialParams.alMnMt = v; }},
+    {"LMAXMULT", [](Reaction& r, double v) { r.opticalPotentialParams.alMxMt = v; }},
+    {"PHIMID",   [](Reaction& r, double v) { r.integrationGrid.phiMid = v; }},
+    {"MIDMULT",  [](Reaction& r, double v) { r.integrationGrid.midpointFactor = v; }},
+    {"NPSUM",    [](Reaction& r, double v) { r.gridData.nPhiSum = (int)v; }},
+    {"NPDIF",    [](Reaction& r, double v) { r.gridData.nPhiDifference = (int)v; }},
+    {"NPPHI",    [](Reaction& r, double v) { r.gridData.nPhiPoints = (int)v; }},
+    {"NPHIADD",  [](Reaction& r, double v) { r.gridData.nPhiAdditional = (int)v; }},
+    {"LMINSUB",  [](Reaction& r, double v) { r.integrationGrid.lMinSub = (int)v; }},
+    {"NPCOULOM", [](Reaction& r, double v) { r.integrationGrid.nCoulombPoints = (int)v; }},
+    {nullptr, nullptr} };
+
+const GenericKey* findGenericKey(const std::string& canon) {
+    for (int k = 0; kGenericKeys[k].name; k++)
+        if (canon == kGenericKeys[k].name) return &kGenericKeys[k];
+    return nullptr;
+}
+
+// PARAM1..PARAM20 at top level -> linkuleParams.PARAM_arr (0-based; slot 5
+// is unused, PARAM6..20 are slots 6..20 — see defaults.cpp).
+int paramSlot(const std::string& canon) {
+    if (canon.rfind("PARAM", 0) != 0 || canon.size() < 6) return -1;
+    int n = 0;
+    for (size_t k = 5; k < canon.size(); k++) {
+        if (!std::isdigit((unsigned char)canon[k])) return -1;
+        n = 10 * n + (canon[k] - '0');
+    }
+    if (n >= 1 && n <= 5) return n - 1;
+    if (n >= 6 && n <= 20) return n;
+    return -1;
+}
+}  // namespace
+
+// "KEY value" (no '=') -> "KEY=value" when KEY is a Fortran float/integer/spin
+// keyword, so every keyword accepts the space-separated form Fortran allows.
+std::vector<std::string> InputParser::mergeKeyValueTokens(const std::vector<std::string>& toks) {
+    std::vector<std::string> out;
+    for (size_t i = 0; i < toks.size(); i++) {
+        const std::string& t = toks[i];
+        if (t.find('=') == std::string::npos && !looksLikeValue(t) && i + 1 < toks.size() &&
+            toks[i+1].find('=') == std::string::npos && looksLikeValue(toks[i+1])) {
+            FortranKeywordKind k = KeywordTable::kind(KeywordTable::canonical(t));
+            if (k == FortranKeywordKind::Float || k == FortranKeywordKind::Integer ||
+                k == FortranKeywordKind::J) {
+                out.push_back(t + "=" + toks[i+1]);
+                i++;
+                continue;
+            }
+        }
+        out.push_back(t);
+    }
+    return out;
+}
+
+// Process the keyword part of a line. A ';' anywhere ends the current block
+// (Fortran); text after it is processed at top level.
+bool InputParser::parseTokens(const std::string& text) {
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t semi = text.find(';', start);
+        std::string seg = text.substr(start, semi == std::string::npos ? std::string::npos : semi - start);
+        auto toks = mergeKeyValueTokens(tokenize(seg));
+        for (size_t i = 0; i < toks.size(); i++) handleToken(toks, i);
+        if (semi == std::string::npos) break;
+        inBlock_ = false;
+        section_ = Section::TOPLEVEL;
+        start = semi + 1;
     }
     return true;
 }
 
+void InputParser::openBlock(Section s) {
+    section_ = s;
+    inBlock_ = true;
+    switch (s) {
+        case Section::PROJECTILE: d_.projectileBs.set = true; break;
+        case Section::TARGET:     d_.targetBs.set = true;     break;
+        case Section::INCOMING:   d_.incoming.set = true;     break;
+        case Section::OUTGOING:   d_.outgoing.set = true;     break;
+        default: break;
+    }
+    // Potential keywords given at top level apply to this (the next) channel.
+    if (!d_.pendingBlockTokens.empty()) {
+        std::vector<std::string> pending;
+        pending.swap(d_.pendingBlockTokens);
+        for (size_t i = 0; i < pending.size(); i++) handleToken(pending, i);
+    }
+}
+
+void InputParser::handleToken(const std::vector<std::string>& toks, size_t& i) {
+    switch (section_) {
+        case Section::PROJECTILE: if (tryBsToken(toks, i, d_.projectileBs)) return; break;
+        case Section::TARGET:     if (tryBsToken(toks, i, d_.targetBs))     return; break;
+        case Section::INCOMING:   if (tryOmToken(toks, i, d_.incoming))     return; break;
+        case Section::OUTGOING:   if (tryOmToken(toks, i, d_.outgoing))     return; break;
+        default: break;
+    }
+    if (tryGlobalToken(toks, i)) return;
+    if (tryGenericToken(toks, i)) return;
+    if (section_ == Section::TOPLEVEL) {
+        // A potential / bound-state keyword outside any block: keep it for the
+        // next block (Fortran keeps keyword values until the channel is set up).
+        size_t j = i;
+        ParsedInput::OMParams om;
+        ParsedInput::BSParams bs;
+        if (tryOmToken(toks, j, om) || (j = i, tryBsToken(toks, j, bs))) {
+            for (size_t k = i; k <= j; k++) d_.pendingBlockTokens.push_back(toks[k]);
+            i = j;
+            return;
+        }
+    }
+    warnToken(toks, i);
+}
+
+// Fortran value keywords without a dedicated field (see kGenericKeys) and
+// PARAM1..PARAM20 outside a bound-state block.
+bool InputParser::tryGenericToken(const std::vector<std::string>& toks, size_t& i) {
+    const std::string& tok = toks[i];
+    size_t eq = tok.find('=');
+    if (eq == std::string::npos || eq == 0) return false;
+    std::string canon = KeywordTable::canonical(tok.substr(0, eq));
+    const GenericKey* g = findGenericKey(canon);
+    int slot = g ? -1 : paramSlot(canon);
+    if (!g && slot < 0) return false;
+    std::string valStr = tok.substr(eq + 1);
+    size_t next = i;
+    if (valStr.empty()) {
+        if (i + 1 >= toks.size()) return false;
+        valStr = toks[i + 1];
+        next = i + 1;
+    }
+    double v;
+    try { v = std::stod(valStr); } catch (...) { return false; }
+    d_.overrides.push_back({canon, v, !d_.paramsetSeen});
+    i = next;
+    return true;
+}
+
+// Report a token nothing above accepted, and skip the value(s) that belong to it.
+void InputParser::warnToken(const std::vector<std::string>& toks, size_t& i) {
+    const std::string& tok = toks[i];
+    if (looksLikeValue(tok)) {
+        std::fprintf(stderr, "ptolemy: warning: line %d: value '%s' does not follow a keyword; ignored\n",
+                     lineNo_, tok.c_str());
+        return;
+    }
+    size_t eq = tok.find('=');
+    std::string key = (eq == std::string::npos) ? tok : tok.substr(0, eq);
+    size_t paren = key.find('(');
+    if (paren != std::string::npos) key = key.substr(0, paren);
+    std::string canon = KeywordTable::canonical(key);
+    FortranKeywordKind k = KeywordTable::kind(canon);
+    // Coupled-channels input: CHANNELS(...), COUPLING(...), TRANSITION(...).
+    // One warning, then skip the whole argument list (it may continue on
+    // following lines until the parentheses balance).
+    if (canon == "CHANNELS" || canon == "COUPLING" || canon == "TRANSIST") {
+        std::fprintf(stderr, "ptolemy: warning: line %d: coupled-channels input '%s(...)' "
+                     "is not supported by PtolemyCpp; ignored\n", lineNo_, key.c_str());
+        int depth = 0;
+        for (size_t j = i; j < toks.size(); j++)
+            for (char c : toks[j]) depth += (c == '(') - (c == ')');
+        i = toks.size() - 1;
+        if (depth > 0) skipParenDepth_ = depth;
+        return;
+    }
+    if (k == FortranKeywordKind::None)
+        std::fprintf(stderr, "ptolemy: warning: line %d: unrecognised keyword '%s' "
+                     "(Fortran Ptolemy: MISSPELLED KEYWORD); ignored\n", lineNo_, key.c_str());
+    else
+        std::fprintf(stderr, "ptolemy: warning: line %d: keyword '%s' (Fortran %s keyword %s) "
+                     "is not supported by PtolemyCpp; ignored\n",
+                     lineNo_, key.c_str(), KeywordTable::kindName(k), canon.c_str());
+    // Skip the value(s): "KEY= value", or the arguments of a control keyword,
+    // or the numbers after an unknown word.
+    if (eq != std::string::npos && eq + 1 == tok.size()) {
+        if (i + 1 < toks.size()) i++;
+        return;
+    }
+    if (k == FortranKeywordKind::Control) {
+        // Commands whose arguments are names/keywords/values: take the rest of
+        // the segment. ALLOCATE/DATA/BETAP/BETAT also take following lines of
+        // numbers.
+        static const char* const wholeSegment[] = {
+            "UNDEFINE", "ALLOCATE", "DATA", "KEEP", "FREE", "CLEAR", "COPY",
+            "RENAME", "GET", "BIMULT", "NUMRNUM", "NRNLIMS", "LISTKEYS",
+            "KEYWORDS", "BETAP", "BETAT", nullptr };
+        bool whole = false;
+        for (int w = 0; wholeSegment[w]; w++) if (canon == wholeSegment[w]) whole = true;
+        if (canon == "ALLOCATE" || canon == "DATA" || canon == "BETAP" || canon == "BETAT")
+            skipValueLines_ = true;
+        if (whole) { i = toks.size() - 1; return; }
+        // Others (WRITENS names..., REALPOTENTIAL name, DUMPR8 name): skip
+        // arguments up to the next word that is itself a keyword.
+        while (i + 1 < toks.size()) {
+            const std::string& nt = toks[i + 1];
+            size_t neq = nt.find('=');
+            std::string nk = KeywordTable::canonical(neq == std::string::npos ? nt : nt.substr(0, neq));
+            if (!looksLikeValue(nt) && KeywordTable::kind(nk) != FortranKeywordKind::None) break;
+            i++;
+        }
+        return;
+    }
+    if (eq == std::string::npos && k == FortranKeywordKind::None) {
+        while (i + 1 < toks.size() && looksLikeValue(toks[i + 1])) i++;
+    }
+}
+
+void InputParser::applyOverrides(const ParsedInput& d, Reaction& reaction, bool beforeParamset) {
+    for (const auto& o : d.overrides) {
+        if (o.beforeParamset != beforeParamset) continue;
+        if (const GenericKey* g = findGenericKey(o.key)) { g->apply(reaction, o.value); continue; }
+        int slot = paramSlot(o.key);
+        if (slot >= 0) reaction.linkuleParams.PARAM_arr[slot] = o.value;
+    }
+}
 
 // ============================================================================
 // Helper: stuff a string into INPBUF so nxWord/nxValue/REACTN can read it
@@ -944,8 +1141,18 @@ static void stuffInpbuf(const std::string& line) {
 // wrote the keyword) so that `VSI=0.0` correctly clears the prior-channel
 // value, distinct from the user simply omitting VSI.
 static void setOMparams(const ParsedInput::OMParams& om, Reaction& reaction) {
+    auto& p = reaction.opticalPotentialParams;
+    const double undef = reaction.internalState.undefValue;
     if (om.hasV)    reaction.opticalPotentialParams.V    = om.V;
     if (om.hasR0)   reaction.opticalPotentialParams.R0   = om.r0;
+    // Absolute radii (fm): SETPOT uses the absolute value when the reduced one
+    // is undefined, so clear the reduced radius unless it was given too.
+    if (om.hasR    && !om.hasR0)    { reaction.integrationGrid.R = om.r; p.R0 = undef; }
+    if (om.hasRI   && !om.hasRI0)   { p.rI   = om.rI;   p.rI0   = undef; }
+    if (om.hasRSI  && !om.hasRSI0)  { p.rSi  = om.rSi;  p.rSi0  = undef; }
+    if (om.hasRSO  && !om.hasRSO0)  { p.rSo  = om.rSo;  p.rSo0  = undef; }
+    if (om.hasRSOI && !om.hasRSOI0) { p.rSoi = om.rSoi; p.rSoi0 = undef; }
+    if (om.hasRC   && !om.hasRC0)   { p.rC   = om.rC;   p.rC0   = undef; }
     if (om.hasA)    reaction.opticalPotentialParams.A    = om.a;
     if (om.hasVI)   reaction.opticalPotentialParams.vI   = om.vI;
     if (om.hasRI0)  reaction.opticalPotentialParams.rI0  = om.rI0;
@@ -1011,6 +1218,10 @@ static void setBSparams(const ParsedInput::BSParams& bs, Reaction& reaction) {
     if (bs.hasA)    reaction.opticalPotentialParams.A   = bs.a;
     if (bs.hasVSO)  reaction.opticalPotentialParams.vSo = bs.vSo;
     if (bs.hasRSO0) reaction.opticalPotentialParams.rSo0= bs.rSo0;
+    else if (bs.hasRSO) {
+        reaction.opticalPotentialParams.rSo  = bs.rSo;
+        reaction.opticalPotentialParams.rSo0 = reaction.internalState.undefValue;
+    }
     if (bs.hasASO)  reaction.opticalPotentialParams.aSo = bs.aSo;
     for (int k = 0; k < 5; k++)
         if (bs.hasParam[k]) reaction.linkuleParams.PARAM_arr[k] = bs.param[k];
@@ -1036,8 +1247,8 @@ static void setBSparams(const ParsedInput::BSParams& bs, Reaction& reaction) {
 void InputParser::applyInputOverrides(Reaction& reaction) {
     const auto& d = d_;
 
-    if (d.r0Target)          reaction.flags.r0Type           = 1;
-    if (d.labAngles)        reaction.flags.outputInLab           = 1;
+    if (d.r0Type >= 0)       reaction.flags.r0Type           = d.r0Type;
+    if (d.outputInLab >= 0)  reaction.flags.outputInLab      = d.outputInLab;
     if (d.spFactor >= 0.0)     reaction.spec.specFactorTgt  = d.spFactor;
     if (d.spFactorProj >= 0.0)     reaction.spec.specFactorProj = d.spFactorProj;
     if (d.lMax >= 0)         reaction.angMom.lMax             = d.lMax;
@@ -1128,6 +1339,8 @@ void InputParser::applyToCommons(Reaction& reaction) {
     // -----------------------------------------------------------------------
     // 4. PARAMETERSET
     // -----------------------------------------------------------------------
+    // Value keywords given before PARAMETERSET: the set overwrites what it sets.
+    applyOverrides(d, reaction, true);
     if (!d.parameterSet.empty()) {
         stuffInpbuf(d.parameterSet);
         if (!reaction.applyParameterSet()) {
@@ -1140,6 +1353,7 @@ void InputParser::applyToCommons(Reaction& reaction) {
     // 5. Global parameters (override PARAM defaults)
     // -----------------------------------------------------------------------
     applyInputOverrides(reaction);
+    applyOverrides(d, reaction, false);
 
     // -----------------------------------------------------------------------
     // -----------------------------------------------------------------------
@@ -1259,9 +1473,10 @@ void InputParser::applyToCommons(Reaction& reaction) {
     // ---- Channel 1: PROJECTILE ----
     reaction.flags.hasNextBlock = 1;
     if (d.projectileBs.set) {
-        reaction.internalState.lSpecs[1] = d.projectileBs.l;
+        // L omitted: leave it undefined, SETCHN derives it from J and parity.
+        if (d.projectileBs.hasL) reaction.internalState.lSpecs[1] = d.projectileBs.l;
         reaction.internalState.nodesP[1] = d.projectileBs.nodes;
-        reaction.angMom.L         = d.projectileBs.l;
+        reaction.angMom.L = d.projectileBs.hasL ? d.projectileBs.l : NOTDEF_INT;
         reaction.angMom.nNodes     = d.projectileBs.nodes;
         if (d.projectileBs.j >= 0)
             reaction.angMom.jProj = (int)(2.0 * d.projectileBs.j);
@@ -1304,12 +1519,12 @@ void InputParser::applyToCommons(Reaction& reaction) {
     // exactly as Fortran SETCHN does.
     reaction.flags.hasNextBlock = 2;
     if (d.targetBs.set) {
-        reaction.angMom.L     = d.targetBs.l;
+        reaction.angMom.L     = d.targetBs.hasL ? d.targetBs.l : NOTDEF_INT;
         reaction.angMom.nNodes = d.targetBs.nodes;
 
         if (reaction.internalState.stripPickup > 0) {
             // Stripping: boundIndex=4, IT=3
-            reaction.internalState.lSpecs[4] = d.targetBs.l;
+            if (d.targetBs.hasL) reaction.internalState.lSpecs[4] = d.targetBs.l;
             reaction.internalState.nodesP[4] = d.targetBs.nodes;
             // jp of the transferred nucleon -> jProj (Fortran JP). Do NOT put it in
             // angMom.J: J is the residual's spin, equal to jp only for a spin-0
@@ -1321,7 +1536,7 @@ void InputParser::applyToCommons(Reaction& reaction) {
             // Pickup: boundIndex=3, IT=4
             // reaction.angMom.J is left notDefSentinel → SETCHN uses js[3] = J(target nucleus = 48Ca) = 0
             // jProj = j of the transferred nucleon (the angular momentum being picked up)
-            reaction.internalState.lSpecs[3] = d.targetBs.l;
+            if (d.targetBs.hasL) reaction.internalState.lSpecs[3] = d.targetBs.l;
             reaction.internalState.nodesP[3] = d.targetBs.nodes;
             if (d.targetBs.j >= 0)
                 reaction.angMom.jProj = (int)(2.0 * d.targetBs.j);

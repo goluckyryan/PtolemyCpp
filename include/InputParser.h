@@ -56,7 +56,8 @@ struct ParsedInput {
 
     // Parameterset
     std::string parameterSet;    // e.g. "DPSB"
-    bool r0Target   = false;     // R0TARGET modifier
+    int  r0Type     = -1;        // radius convention switch: R0DEFAULT/R0TARGET/
+                                 // R0SUM/R0MTOT = 0/1/2/3; -1 = not given
 
     // Global grid/L params (overrides from input)
     int    lMax        = -1;     // -1 = not set
@@ -65,7 +66,7 @@ struct ParsedInput {
     int    maxLExtrap  = -1;     // -1 = not set (PARAMETERSET wins); 0 is a valid explicit override
     double asymptopia  = -1.0;   // -1 = not set
     double stepsPer    = -1.0;   // STEPSPER (steps per wavelength); -1 = not set
-    bool   labAngles  = false;  // LABANGLES switch — output in lab frame
+    int    outputInLab = -1;    // LABANGLES = 1 / CMANGLES = 0; -1 = not given
     double betaCoul    = -1.0;   // BETACOUL=N (Coulomb deformation); -1 = not set
     double spFactor      = -1.0;   // SPFACT=N (target spectroscopic factor); -1 = not set
     double spFactorProj      = -1.0;   // SPFACP=N (projectile spectroscopic factor); -1 = not set
@@ -94,6 +95,8 @@ struct ParsedInput {
         bool hasA    = false;
         bool hasVSO  = false;  bool hasRSO0 = false;  bool hasASO  = false;
         bool hasRC0  = false;  bool hasRC   = false;  bool hasE    = false;
+        bool   hasL    = false;          // L= given (else SETCHN derives it from J, parity)
+        double rSo     = 0.0;   bool hasRSO = false;   // RSO= absolute spin-orbit radius (fm)
         double param[5] = {0,0,0,0,0};   // PARAM1..PARAM5 (linkule params, e.g. phiffer rho/alpha)
         bool   hasParam[5] = {false,false,false,false,false};
         std::string wavefunction; // "av18", "rcwfn", "phiffer", or ""
@@ -116,6 +119,11 @@ struct ParsedInput {
         double vSo  = 0.0;   double rSo0 = 0.0;   double aSo  = 0.0;
         double vSoi = 0.0;   double rSoi0= 0.0;   double aSoi = 0.0;
         double rC0  = 0.0;
+        // Absolute radii in fm (Fortran R, RI, RSI, RSO, RSOI, RC); a reduced
+        // radius (R0, RI0, ...) given in the same block wins, as in SETPOT.
+        double r = 0.0, rI = 0.0, rSi = 0.0, rSo = 0.0, rSoi = 0.0, rC = 0.0;
+        bool hasR = false, hasRI = false, hasRSI = false, hasRSO = false,
+             hasRSOI = false, hasRC = false;
         bool hasV    = false;  bool hasR0   = false;  bool hasA    = false;
         bool hasVI   = false;  bool hasRI0  = false;  bool hasAI   = false;
         bool hasVSI  = false;  bool hasRSI0 = false;  bool hasASI  = false;
@@ -153,6 +161,17 @@ struct ParsedInput {
 
     // LMAXADD
     int lMaxAdditional = 0;
+
+    // Fortran value keywords with no dedicated ParsedInput field (ACCURACY,
+    // NPSUM, PARAM6, ...). PARAMETERSET overwrites values given before it, so
+    // each override remembers which side of the PARAMETERSET line it was on.
+    struct Override { std::string key; double value; bool beforeParamset; };
+    std::vector<Override> overrides;
+    bool paramsetSeen = false;
+
+    // Potential keywords given outside any block (e.g. "V=50" before INCOMING):
+    // Fortran keeps them for the next channel; we replay them into the next block.
+    std::vector<std::string> pendingBlockTokens;
 
     // CLI flag (from --fixedLS) — use physics-standard <L*S> coupling.
     // Propagated to reaction.flags.fixedLS in applyToCommons().
@@ -226,18 +245,34 @@ private:
     static bool hasDwbaKeyword(const std::string& content);
     bool parseDwba(const std::string& content);
 
-    // Parsing helpers
-    bool parseLine(const std::string& raw);
-    bool parseReactionLine(const std::string& rest);
-    bool parseParametersetLine(const std::string& rest);
-    bool parseKeyvals(const std::string& line, ParsedInput::BSParams& bs);
-    bool parseKeyvals(const std::string& line, ParsedInput::OMParams& om);
-    bool parseGlobalKeyvals(const std::string& line);
-
     // State machine for section tracking
     enum class Section {
         TOPLEVEL, PROJECTILE, TARGET, INCOMING, OUTGOING
     };
+    // Parsing helpers
+    bool parseLine(const std::string& raw);
+    bool parseReactionLine(const std::string& rest);
+    bool parseParametersetLine(const std::string& rest);
+    // Token-level parsing. Every token of every line goes through handleToken():
+    // the current block's keywords, then the global keywords, then the generic
+    // Fortran value keywords; anything left is reported by warnToken().
+    // Each try*Token consumes toks[i] (and a following value token, advancing
+    // i) and returns true, or returns false without consuming.
+    bool parseTokens(const std::string& text);
+    void handleToken(const std::vector<std::string>& toks, size_t& i);
+    bool tryBsToken(const std::vector<std::string>& toks, size_t& i, ParsedInput::BSParams& bs);
+    bool tryOmToken(const std::vector<std::string>& toks, size_t& i, ParsedInput::OMParams& om);
+    bool tryGlobalToken(const std::vector<std::string>& toks, size_t& i);
+    bool tryGenericToken(const std::vector<std::string>& toks, size_t& i);
+    void warnToken(const std::vector<std::string>& toks, size_t& i);
+    void openBlock(Section s);
+    // "KEY value" -> "KEY=value" for Fortran float/integer/spin keywords.
+    static std::vector<std::string> mergeKeyValueTokens(const std::vector<std::string>& toks);
+    static void applyOverrides(const ParsedInput& d, Reaction& reaction, bool beforeParamset);
+    int lineNo_ = 0;
+    int skipParenDepth_ = 0;
+    bool skipValueLines_ = false;  // skipping number-only lines after ALLOCATE/DATA/BETAP/BETAT   // > 0 while skipping a multi-line CHANNELS/COUPLING(...) list
+
     Section section_ = Section::TOPLEVEL;
     bool    inBlock_ = false; // true when inside a block (waiting for ;)
 

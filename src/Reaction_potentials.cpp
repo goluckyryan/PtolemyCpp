@@ -165,11 +165,14 @@ bool Reaction::setupOpticalPotential()
     double aHeavier = reaction.masses.massProj + reaction.masses.massTgt - aLighter;
     double oneThird = 1.0 / 3.0;
 
-    // r0Type ∈ {0, 1} (parser sets 1 only on the r0target keyword; defaults
-    // leaves 0). Cases 3 (R0SUM) and 4 (R0MTOT) had no parser plumbing —
+    // Fortran SETPOT: R0DEFAULT / R0TARGET / R0SUM / R0MTOT.
     if (reaction.flags.r0Type == 0) {
         reaction.internalState.r0Mass = std::pow(aHeavier, oneThird);
         if (aLighter > 2.5) reaction.internalState.r0Mass += std::pow(aLighter, oneThird);
+    } else if (reaction.flags.r0Type == 2) {
+        reaction.internalState.r0Mass = std::pow(aHeavier, oneThird) + std::pow(aLighter, oneThird);
+    } else if (reaction.flags.r0Type == 3) {
+        reaction.internalState.r0Mass = std::pow(aLighter + aHeavier, oneThird);
     } else {
         // R0TARGET (r0Type == 1)
         reaction.internalState.r0Mass = std::pow(aHeavier, oneThird);

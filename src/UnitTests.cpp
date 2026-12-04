@@ -11,6 +11,7 @@
 #include "OpticalPotentialLibrary.h"  // named OM potential library (Phase A)
 #include "DwbaInputExpander.h"         // DWBA → Ptolemy deck expander (Phase B)
 #include "InputParser.h"               // CLI parsing (incl. --create-infile)
+#include "KeywordTable.h"              // Fortran keyword tables
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -281,6 +282,7 @@ static void test_optical_potential_library();
 static void test_dwba_expander();
 static void test_dwba_create_infile();
 static void test_dwba_inline();
+static void test_keywords();
 
 int main() {
     printf("=== PtolemyCpp Unit Tests ===\n");
@@ -312,6 +314,9 @@ int main() {
 
     printf("\n--- InputParser inline DWBA reaction ---\n");
     test_dwba_inline();
+
+    printf("\n--- Fortran keyword tables / token parsing ---\n");
+    test_keywords();
 
 
     printf("\n══════════════════════════════════════\n"
@@ -737,4 +742,58 @@ static void test_dwba_inline() {
         bool ok = p.parseFromArgs(static_cast<int>(argv.size()), argv.data());
         checkBool("inline: non-reaction tokens rejected", ok, false);
     }
+}
+
+// ============================================================================
+// Fortran keyword rules: 8-character truncation, synonyms, tables; and the
+// parser placing keywords the way Fortran CONTRL does.
+// ============================================================================
+static void test_keywords() {
+    auto checkBool = [&](const char* name, bool got) {
+        record(name, got ? 1.0 : 0.0, 1.0, got ? 0.0 : 1.0, 0.5);
+    };
+    using KeywordTable::canonical;
+    using KeywordTable::kind;
+    checkBool("kw ASYMPTOPIA -> ASYMPTOP", canonical("asymptopia") == "ASYMPTOP");
+    checkBool("kw VR synonym of V",        canonical("VR") == "V");
+    checkBool("kw W synonym of VI",        canonical("w") == "VI");
+    checkBool("kw ENDE -> QUIT -> RETURN", canonical("ENDE") == "RETURN");
+    checkBool("kw RSO is float",           kind(canonical("RSO")) == FortranKeywordKind::Float);
+    checkBool("kw NPSUM is integer",       kind(canonical("npsum")) == FortranKeywordKind::Integer);
+    checkBool("kw R0TARGET is switch",     kind(canonical("r0target")) == FortranKeywordKind::Switch);
+    checkBool("kw BETANUCL -> BETA control", kind(canonical("BETANUCL")) == FortranKeywordKind::Control);
+    checkBool("kw ASYMTOPIA unknown",      kind(canonical("ASYMTOPIA")) == FortranKeywordKind::None);
+
+    std::istringstream deck(
+        "reset\n"
+        "REACTION: 32Si(d,p)33Si(5/2+ 0.197) ELAB= 20.000\n"
+        "NPSUM=12\n"
+        "PARAMETERSET dpsb\n"
+        "r0target\n"
+        "sumpoints 5\n"
+        "PROJECTILE\n"
+        "wavefunction av18\n"
+        "r0=1 a=0.5 l=0 nodes=0\n"
+        ";\n"
+        "TARGET\n"
+        "nodes=0 jp=5/2 r0=1.25 a=.65 rc0=1.3 ; lmax=20\n"
+        "v=89.7\n"
+        "INCOMING\n"
+        "r0=1.15 a=0.76 vi=2.3 ri=5.0 ai=0.54 rc0=1.3\n"
+        ";\n");
+    InputParser p;
+    p.parse(deck);
+    const ParsedInput& d = p.data();
+    checkBool("parse r0target on own line",   d.r0Type == 1);
+    checkBool("parse TARGET L omitted",       !d.targetBs.hasL && d.targetBs.set);
+    checkBool("parse ';' mid-line closes block, lmax after it", d.lMax == 20);
+    checkBool("parse top-level V carried into INCOMING", d.incoming.hasV && d.incoming.V == 89.7);
+    checkBool("parse absolute RI in INCOMING", d.incoming.hasRI && d.incoming.rI == 5.0 && !d.incoming.hasRI0);
+    bool before = false, after = false;
+    for (const auto& o : d.overrides) {
+        if (o.key == "NPSUM" && o.value == 12 && o.beforeParamset) before = true;
+        if (o.key == "SUMPOINT" && o.value == 5 && !o.beforeParamset) after = true;
+    }
+    checkBool("parse NPSUM before PARAMETERSET", before);
+    checkBool("parse 'sumpoints 5' after PARAMETERSET", after);
 }

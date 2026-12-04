@@ -94,6 +94,33 @@ echo '208Pb(d,p)209Pb  0+  0g9/2  9/2+  0.000  7MeV/u  AK' | ./ptolemy  # DWBA (
 ./ptolemy "16O(d,p)17O" 0+ 0d5/2 5/2+ 0 10MeV/u AK          # DWBA inline on the command line
 ```
 
+### Native-deck keywords
+
+Keywords follow the Fortran rules (`src/KeywordTable.cpp` holds the Fortran
+keyword tables):
+
+- A keyword is matched on its first 8 characters, case-insensitive, and the
+  Fortran synonyms are accepted (`ASYMPTOPIA` = `ASYMPTOP`, `VR` = `V`,
+  `W` = `VI`, `KNOTEN` = `NODES`, ...).
+- `KEY=value`, `KEY = value`, `KEY =value` and `KEY value` are all accepted.
+- Any keyword may appear on any line. A `;` anywhere ends the current
+  PROJECTILE / TARGET / INCOMING / OUTGOING block. Potential keywords given
+  before a block apply to that block.
+- A value keyword placed before `PARAMETERSET` is overwritten by the set;
+  placed after it, it overrides the set.
+
+Words PtolemyCpp does not use are reported on stderr, not silently dropped:
+
+```
+ptolemy: warning: line 12: keyword 'writens' (Fortran control keyword WRITENS) is not supported by PtolemyCpp; ignored
+ptolemy: warning: line 5: unrecognised keyword 'ASYMTOPIA' (Fortran Ptolemy: MISSPELLED KEYWORD); ignored
+```
+
+The first kind is a valid Fortran keyword for a feature PtolemyCpp does not
+implement (coupled channels, fitting, user potential shapes, tensor or
+energy-dependent potentials, diagnostic dumps, ...). The second is a word
+Fortran Ptolemy would reject too.
+
 ## DWBA input format
 
 Besides a full Ptolemy input deck, `ptolemy` accepts a compact, human-readable
