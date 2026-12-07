@@ -11,6 +11,7 @@
 #include "DwbaInputExpander.h"
 
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <iostream>
 #include <iterator>
@@ -180,7 +181,51 @@ bool InputParser::parse(std::istream& f) {
             // non-fatal — keep going
         }
     }
+    // A deck whose last calculation is not followed by a top-level ';' still
+    // runs it once (Fortran would stop without computing it).
+    if (calculationsSinceReset_ == 0) endCalculation();
     return true;
+}
+
+// ============================================================================
+// Calculations. Fortran runs a calculation at each top-level ';' (one that does
+// not close a block). Keyword values carry over to the next calculation;
+// RESET restores the defaults. Each calculation is a snapshot of the parsed
+// input at its ';', run in order by runAll().
+// ============================================================================
+//
+// Only elastic calculations may follow one another without RESET. After a
+// transfer/inelastic calculation, Fortran has cleared the channel definitions
+// and a further calculation fails (or, for elastic, runs on leftover state);
+// a transfer/inelastic calculation after an elastic one fails too. Such a
+// calculation is recorded as needing RESET, and runAll() stops there like the
+// binary does.
+void InputParser::endCalculation() {
+    if (d_.reactionLine.empty() && !d_.isElastic) return;   // nothing defined to compute
+    const bool isDwba = !d_.isElastic;
+    const bool needsReset = (lastKindSinceReset_ == CalcKind::Dwba) ||
+                            (isDwba && lastKindSinceReset_ != CalcKind::None);
+    calculations_.push_back({d_, lineNo_, needsReset});
+    lastKindSinceReset_ = isDwba ? CalcKind::Dwba : CalcKind::Elastic;
+    calculationsSinceReset_++;
+}
+
+bool InputParser::runAll() {
+    bool allOk = true;
+    for (const Calculation& calc : calculations_) {
+        if (calc.needsReset) {
+            std::printf("0**** ERROR DETECTED IN PREVIOUS STEP.\n");
+            std::fprintf(stderr, "ptolemy: error: line %d: a transfer or inelastic calculation must be "
+                         "separated from other calculations by RESET (Fortran Ptolemy fails here too); "
+                         "stopping\n", calc.line);
+            return false;
+        }
+        d_ = calc.input;
+        auto reaction = std::make_unique<Reaction>();
+        applyToCommons(*reaction);
+        allOk = dispatchCalculation(*reaction) && allOk;
+    }
+    return allOk;
 }
 
 // ============================================================================
@@ -415,6 +460,8 @@ bool InputParser::parseLine(const std::string& raw) {
     // ---- RESET ----
     if (kc == "RESET") {
         d_ = ParsedInput{};
+        calculationsSinceReset_ = 0;
+        lastKindSinceReset_ = CalcKind::None;
         section_ = Section::TOPLEVEL;
         inBlock_ = false;
         return true;
@@ -537,6 +584,7 @@ bool InputParser::parseLine(const std::string& raw) {
 bool InputParser::parseReactionLine(const std::string& rest) {
     // Store the full reaction string for REACTN
     d_.reactionLine = rest;
+    d_.isElastic = false;   // a REACTION line defines a transfer/inelastic calculation
 
     // Parse eLab=X from the token list
     // Handle both "ELAB=30" and "ELAB= 14.780" (split token) forms
@@ -980,8 +1028,14 @@ bool InputParser::parseTokens(const std::string& text) {
         auto toks = mergeKeyValueTokens(tokenize(seg));
         for (size_t i = 0; i < toks.size(); i++) handleToken(toks, i);
         if (semi == std::string::npos) break;
-        inBlock_ = false;
-        section_ = Section::TOPLEVEL;
+        if (inBlock_) {
+            // ';' closing a PROJECTILE/TARGET/INCOMING/OUTGOING block
+            inBlock_ = false;
+            section_ = Section::TOPLEVEL;
+        } else {
+            // ';' at top level: run the calculation defined so far
+            endCalculation();
+        }
         start = semi + 1;
     }
     return true;

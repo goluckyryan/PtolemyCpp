@@ -108,6 +108,13 @@ keyword tables):
   before a block apply to that block.
 - A value keyword placed before `PARAMETERSET` is overwritten by the set;
   placed after it, it overrides the set.
+- A deck may hold several calculations: each `;` at top level (one that does
+  not close a block) runs the calculation defined so far, and they run in
+  order. Values carry over to the next calculation; `reset` restores the
+  defaults. As in Fortran Ptolemy, a transfer or inelastic calculation must be
+  separated from any other calculation by `reset` (elastic calculations may
+  follow one another); otherwise the run stops with
+  `ERROR DETECTED IN PREVIOUS STEP`.
 
 Words PtolemyCpp does not use are reported on stderr, not silently dropped:
 

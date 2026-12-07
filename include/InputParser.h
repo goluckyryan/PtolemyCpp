@@ -205,6 +205,12 @@ public:
     // (Elastic / Inelastic / Transfer) based on parsed flags. Returns the
     // bool from the chosen calculate() method.
     bool dispatchCalculation(Reaction& reaction) const;
+
+    // Run every calculation in the deck, in order, each on a fresh Reaction
+    // (a deck may hold several, each ended by a top-level ';'). Returns false
+    // if any calculation failed.
+    bool runAll();
+    size_t calculationCount() const { return calculations_.size(); }
     // Inelastic DWBA, as Fortran decides it: no particle transferred (a == b on the
     // REACTION line) or any deformation keyword (BETA, BELX, BETACOUL) given.
     static bool isInelasticDeck(const ParsedInput& d);
@@ -275,6 +281,17 @@ private:
     static std::vector<std::string> mergeKeyValueTokens(const std::vector<std::string>& toks);
     static void applyOverrides(const ParsedInput& d, Reaction& reaction, bool beforeParamset);
     int lineNo_ = 0;
+    // One snapshot per calculation, in deck order (see endCalculation()).
+    struct Calculation {
+        ParsedInput input;
+        int  line;          // deck line of the ';' that started it
+        bool needsReset;    // follows another calculation without the RESET Fortran requires
+    };
+    std::vector<Calculation> calculations_;
+    int calculationsSinceReset_ = 0;
+    enum class CalcKind { None, Elastic, Dwba };
+    CalcKind lastKindSinceReset_ = CalcKind::None;
+    void endCalculation();
     int skipParenDepth_ = 0;
     bool skipValueLines_ = false;  // skipping number-only lines after ALLOCATE/DATA/BETAP/BETAT   // > 0 while skipping a multi-line CHANNELS/COUPLING(...) list
 

@@ -796,4 +796,27 @@ static void test_keywords() {
     }
     checkBool("parse NPSUM before PARAMETERSET", before);
     checkBool("parse 'sumpoints 5' after PARAMETERSET", after);
+
+    // Several calculations in one deck: each top-level ';' is one calculation.
+    auto countCalcs = [](const std::string& text) {
+        std::istringstream in(text);
+        InputParser parser;
+        parser.parse(in);
+        return parser.calculationCount();
+    };
+    const std::string dwba =
+        "REACTION: 32Si(d,p)33Si(1/2+ 0.000) ELAB= 20.000\n"
+        "PARAMETERSET dpsb\n"
+        "PROJECTILE\nwavefunction av18\nr0=1 a=0.5 l=0 nodes=0\n;\n"
+        "TARGET\nnodes=1 l=0 jp=1/2 r0=1.25 a=.65 rc0=1.3\n;\n"
+        "INCOMING\nv=89.7 r0=1.15 a=0.76 rc0=1.3\n;\n"
+        "OUTGOING\nv=51 r0=1.18 a=0.67 rc0=1.3\n;\n"
+        "anglemin=0 anglemax=180 anglestep=1\n;\n";
+    checkBool("calcs: one deck, one calculation", countCalcs(dwba) == 1);
+    checkBool("calcs: three decks separated by reset", countCalcs(dwba + "reset\n" + dwba + "reset\n" + dwba + "end\n") == 3);
+    checkBool("calcs: no final ';' still runs once",
+              countCalcs("REACTION: 32Si(d,p)33Si(1/2+ 0.000) ELAB= 20.000\nINCOMING\nv=50 r0=1.2 a=0.7\n;\n") == 1);
+    checkBool("calcs: elastic, two top-level ';'",
+              countCalcs("CHANNEL p + 40Ca\nELAB = 15\nv=52 r0=1.18 a=0.67 rc0=1.3\nELASTIC SCATTERING\n;\n"
+                         "anglemin=0 anglemax=180 anglestep=1\n;\nend\n") == 2);
 }
