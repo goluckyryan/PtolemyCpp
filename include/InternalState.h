@@ -4,6 +4,33 @@
 
 // ============================================================================
 // ============================================================================
+
+// Slots of InternalState::wasSet. A slot is set when setChannel() or
+// setupOpticalPotential() fills a parameter in by default (from another
+// parameter or a computed value); clearChannel() then undefines that
+// parameter again so the next channel computes its own.
+namespace WasSet {
+enum : int {
+    ImagRadius               = 1,   // rI0/rI taken from the real radius
+    ImagDiffuseness          = 2,   // aI taken from A
+    SpinOrbitRadius          = 3,   // rSo taken from the real radius
+    SpinOrbitDiffuseness     = 4,   // aSo taken from A
+    ImagSpinOrbitRadius      = 5,   // rSoi taken from rSo
+    ImagSpinOrbitDiffuseness = 6,   // aSoi taken from aSo
+    SurfaceRadius            = 7,   // rSi taken from rI
+    SurfaceDiffuseness       = 8,   // aSi taken from aI
+    CoulombRadius            = 9,   // rC defaulted (placeholder 1 fm or folded RCP + RCT)
+    ChargeRadiusProj         = 10,  // chargeRadiusProj from equivalentChargeRadius()
+    ChargeRadiusTarget       = 11,  // chargeRadiusTarget from equivalentChargeRadius()
+    JProj                    = 12,  // jProj set by setChannel
+    JTotal                   = 13,  // J set by setChannel
+    L                        = 14,  // L set by setChannel
+    Asymptopia               = 15,  // asymptopia set by setChannel
+    ELab                     = 16,  // eLab derived by setChannel (elastic)
+    Parity                   = 29,  // parity set by setChannel
+};
+}
+
 struct InternalState {
     double   undefValue;          // sentinel: undefined floating-point value (set to a recognizable pattern)
     double   notDefSentinel;         // integer sentinel stored as double bits: 0xF0F0F0F0 = NOTDEF_INT (-252645136)
@@ -15,8 +42,8 @@ struct InternalState {
     int      lInMax;         // L_max for incoming channel (most L-values)
     int      iExcit;         // 1=excitation reaction (inelastic), 0=transfer
     double   r0Mass;         // R0 * A^(1/3) — radius parameter times mass^1/3 (fm)
-    logical1 wasSet[30];     // 1-based [1..29]: flag array — wasSet[k]=true if parameter k was explicitly set.
-                             //   Live indices: 1..9 (radii/diffuseness from source_potentials), 12..16, 29
+    logical1 wasSet[30];     // 1-based, indexed by WasSet::*: true if setChannel/setupOpticalPotential
+                             // filled that parameter in from another value; clearChannel() undefines it again.
     double   ratMass;         // mass ratio for reduced-mass calculation: ma*mA/(ma+mA)
     int      lSpecs[5];      // 1-based: L values of spectroscopic factors (projectile bound states)
     int      nodesP[5];      // 1-based: node counts for projectile bound-state solutions

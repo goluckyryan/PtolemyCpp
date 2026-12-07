@@ -80,10 +80,10 @@ void DWBAGrid::inelasticGridSet(int& returnCode, Reaction& reaction) {
     double& vSi     = reaction.opticalPotentialParams.vSi;
     double& vSo     = reaction.opticalPotentialParams.vSo;
     double& vSoi    = reaction.opticalPotentialParams.vSoi;
-    double& rcProj     = reaction.masses.rcProj;
-    double& rcTarget     = reaction.masses.rcTarget;
-    double& rc0Proj    = reaction.masses.rc0Proj;
-    double& rc0Target    = reaction.masses.rc0Target;
+    double& chargeRadiusProj     = reaction.opticalPotentialParams.chargeRadiusProj;
+    double& chargeRadiusTarget     = reaction.opticalPotentialParams.chargeRadiusTarget;
+    double& chargeRadius0Proj    = reaction.opticalPotentialParams.chargeRadius0Proj;
+    double& chargeRadius0Target    = reaction.opticalPotentialParams.chargeRadius0Target;
     double& aM      = reaction.masses.aM;
     double& massProj     = reaction.masses.massProj;
     double& massTgt     = reaction.masses.massTgt;
@@ -337,9 +337,9 @@ void DWBAGrid::inelasticGridSet(int& returnCode, Reaction& reaction) {
         parameterPrint(3,  "REAL SPIN-ORBIT   ", vSo,  rSo, 0.0,  0.0, reaction);
         parameterPrint(4,  "IMAG. SPIN-ORBIT   ", vSoi, rSoi, 0.0, 0.0, reaction);
         parameterPrint(5,  "COULOMB           ", eta,  rC,  0.0,  temp6, reaction);
-        if ((rcProj != 0.0) && (rcTarget != 0.0)) {
+        if ((chargeRadiusProj != 0.0) && (chargeRadiusTarget != 0.0)) {
             std::printf(" FOLDED COULOMB POTENTIALS - RCP = %7.4f  RCT = %7.4f  RC0P = %7.4f  RC0T = %7.4f\n",
-                        rcProj, rcTarget, rc0Proj, rc0Target);
+                        chargeRadiusProj, chargeRadiusTarget, chargeRadius0Proj, chargeRadius0Target);
         }
 
         std::printf("0\n");

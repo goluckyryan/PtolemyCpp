@@ -124,6 +124,11 @@ struct ParsedInput {
         double r = 0.0, rI = 0.0, rSi = 0.0, rSo = 0.0, rSoi = 0.0, rC = 0.0;
         bool hasR = false, hasRI = false, hasRSI = false, hasRSO = false,
              hasRSOI = false, hasRC = false;
+        // Folded Coulomb charge-sphere radii (Fortran RCP, RCT; reduced RC0P, RC0T)
+        double chargeRadiusProj = 0.0, chargeRadiusTarget = 0.0;
+        double chargeRadius0Proj = 0.0, chargeRadius0Target = 0.0;
+        bool hasChargeRadiusProj = false, hasChargeRadiusTarget = false;
+        bool hasChargeRadius0Proj = false, hasChargeRadius0Target = false;
         bool hasV    = false;  bool hasR0   = false;  bool hasA    = false;
         bool hasVI   = false;  bool hasRI0  = false;  bool hasAI   = false;
         bool hasVSI  = false;  bool hasRSI0 = false;  bool hasASI  = false;

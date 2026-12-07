@@ -118,7 +118,7 @@ void ScatteringSolver::setupScatteringWaves(int& returnCode, int isStandalone, R
     {
         double rcc = reaction.opticalPotentialParams.rC;
         if (reaction.opticalPotentialParams.rC == reaction.internalState.undefValue) {
-            reaction.internalState.wasSet[9] = 1;
+            reaction.internalState.wasSet[WasSet::CoulombRadius] = 1;
             rcc = 1;
         }
         if (reaction.charges.zProj * reaction.charges.zTarget != 0 && !(reaction.opticalPotentialParams.rC > 0)) {
@@ -152,8 +152,7 @@ void ScatteringSolver::setupScatteringWaves(int& returnCode, int isStandalone, R
 //     INITIALIZE THE COULOMB POTENTIAL
 //
     eta = (reaction.charges.zProj * reaction.charges.zTarget) * std::sqrt(reaction.masses.aM / (2.0 * reaction.energies.E)) / Constants::fine_structure_inv;
-    // setVsq is now called AFTER MAKPOT (below) where rcTarget/rcProj have valid values.
-    // Calling it here with potentially undefValue values (reset by CLRCHN) would corrupt the arrays.
+    // The two-sphere Coulomb is set up just before makePotential (below).
 //
 //
     if (reaction.integrationGrid.stepsPerUnit != reaction.internalState.undefValue)
@@ -209,11 +208,11 @@ void ScatteringSolver::setupScatteringWaves(int& returnCode, int isStandalone, R
     reaction.distortedWave.channel[reaction.internalState.waveChannel].v0R   = tvReal;
     reaction.kin.rScts[reaction.internalState.waveChannel] = reaction.integrationGrid.R;
     reaction.kin.aScts[reaction.internalState.waveChannel] = taReal;
-    // rcScts reader is channel_clear's inelastic L800 block — channel[1] only.
+    // coulombRadiusByChannel reader is channel_clear's inelastic L800 block — channel[1] only.
     if (reaction.internalState.waveChannel == 1)
-        reaction.kin.rcScts[1] = reaction.opticalPotentialParams.rC;
-    reaction.kin.rcSctP[reaction.internalState.waveChannel] = reaction.masses.rcProj;
-    reaction.kin.rcSctT[reaction.internalState.waveChannel] = reaction.masses.rcTarget;
+        reaction.kin.coulombRadiusByChannel[1] = reaction.opticalPotentialParams.rC;
+    reaction.kin.chargeRadiusProjByChannel[reaction.internalState.waveChannel] = reaction.opticalPotentialParams.chargeRadiusProj;
+    reaction.kin.chargeRadiusTargetByChannel[reaction.internalState.waveChannel] = reaction.opticalPotentialParams.chargeRadiusTarget;
     reaction.distortedWave.channel[reaction.internalState.waveChannel].aI = taImag;
     reaction.distortedWave.channel[reaction.internalState.waveChannel].aSi = reaction.opticalPotentialParams.aSi;
     // v0I/v0Si/rI/RSI restored to channel[1] only — sole reader is the
@@ -305,12 +304,12 @@ void ScatteringSolver::setupScatteringWaves(int& returnCode, int isStandalone, R
         parameterPrint(5,  "PT&SPHERE  COULOMB ", eta,                reaction.opticalPotentialParams.rC,   0.0,               reaction.opticalPotentialParams.rC   / r0M, reaction);
     }
 
-    if (!((reaction.masses.rcProj == 0) || (reaction.masses.rcTarget == 0) ||
-        (reaction.masses.rcProj == reaction.internalState.undefValue) || (reaction.masses.rcTarget == reaction.internalState.undefValue))) {
+    if (!((reaction.opticalPotentialParams.chargeRadiusProj == 0) || (reaction.opticalPotentialParams.chargeRadiusTarget == 0) ||
+        (reaction.opticalPotentialParams.chargeRadiusProj == reaction.internalState.undefValue) || (reaction.opticalPotentialParams.chargeRadiusTarget == reaction.internalState.undefValue))) {
         std::printf(" FOLDED COULOMB POTENTIALS - RCP = %7.4f  RCT = %7.4f  RC0P = %7.4f  RC0T = %7.4f\n",
-            reaction.masses.rcProj, reaction.masses.rcTarget,
-            reaction.masses.rcProj / std::pow(reaction.masses.massProj, 0.333333333333333333333330),
-            reaction.masses.rcTarget / std::pow(reaction.masses.massTgt, 0.333333333333333333333330));
+            reaction.opticalPotentialParams.chargeRadiusProj, reaction.opticalPotentialParams.chargeRadiusTarget,
+            reaction.opticalPotentialParams.chargeRadiusProj / std::pow(reaction.masses.massProj, 0.333333333333333333333330),
+            reaction.opticalPotentialParams.chargeRadiusTarget / std::pow(reaction.masses.massTgt, 0.333333333333333333333330));
     }
 //
     temp = std::min(waveLength, 1.0) / reaction.integrationGrid.stepSize;
@@ -376,24 +375,12 @@ void ScatteringSolver::setupScatteringWaves(int& returnCode, int isStandalone, R
 //
 //     AND COMPUTE THE POTENTIAL
 //
-    // Initialize vcsq12 Coulomb coefficients for this channel BEFORE MAKPOT.
-    // reaction.opticalPotentialParams.rC was computed by SETPOT. rcTarget/rcProj may be undefValue if SETFIT is not
-    // fully translated, so fall back to rcTarget=rC (full Coulomb radius), rcProj=0 (point projectile).
-    {
-        double rcTarget = reaction.masses.rcTarget;
-        double rcProj = reaction.masses.rcProj;
-        if (!std::isfinite(rcTarget) || rcTarget <= 0.0 ||
-            !std::isfinite(rcProj) || rcProj < 0.0) {
-            rcTarget = reaction.opticalPotentialParams.rC;
-            rcProj = 0.0;
-        }
-        setVsq(rcTarget, rcProj, reaction.charges.zTarget, reaction.charges.zProj, reaction.internalState.waveChannel);
-        // Also fix up rcSctP/rcSctT which were saved above with undefValue values
-        if (!std::isfinite(reaction.kin.rcSctP[reaction.internalState.waveChannel]) || reaction.kin.rcSctP[reaction.internalState.waveChannel] < 0.0)
-            reaction.kin.rcSctP[reaction.internalState.waveChannel] = rcProj;
-        if (!std::isfinite(reaction.kin.rcSctT[reaction.internalState.waveChannel]) || reaction.kin.rcSctT[reaction.internalState.waveChannel] <= 0.0)
-            reaction.kin.rcSctT[reaction.internalState.waveChannel] = rcTarget;
-    }
+    // Coulomb between the projectile and target charge spheres (radii from
+    // setupOpticalPotential: point projectile, or folded Coulomb).
+    setupTwoSphereCoulomb(reaction.opticalPotentialParams.chargeRadiusTarget,
+                          reaction.opticalPotentialParams.chargeRadiusProj,
+                          reaction.charges.zTarget, reaction.charges.zProj,
+                          reaction.internalState.waveChannel);
     reaction.makePotential(reaction.internalState.waveChannel, localRc);
 //
 //     FOR DWBA MUST SAVE TWO SETS OF LINKULE INDICATORS

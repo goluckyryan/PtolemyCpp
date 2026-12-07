@@ -8,9 +8,7 @@
 #include <algorithm>
 #include <cmath>
 
-// vcsq12 — Coulomb sphere/point split kernel (source_misc.cpp). Per-point:
-// writes x = Coulomb potential at rValue for sphere pair channelIndex.
-void vcsq12(double rValue, double& x, int channelIndex);
+#include "coulomb_utils.h"
 
 void OpticalPotential::resize(int n, double r0, double step)
 {
@@ -87,7 +85,7 @@ void OpticalPotential::fillWoodsSaxon(double V, double R, double a)
 }
 
 
-// fillCoulomb — built-in Coulomb via the vcsq12 sphere/point split, copied from
+// fillCoulomb — built-in Coulomb via twoSphereCoulomb() (coulomb_utils), copied from
 // CoulombPotential::fill. Per-point: rValue runs 0, step, 2*step, ... (step is
 // the member stepSize, i.e. the channel rStart). channelIndexIn == 3 (the transfer
 // pseudo-channel) leaves vCoul at 0 → adds 0. ADD semantics; this is the first
@@ -99,7 +97,7 @@ void OpticalPotential::fillCoulomb(int channelIndex, int channelIndexIn)
     double vCoul = 0.0;
     for (int i = 1; i <= nPts; i++) {
         rValue = rValue + stepSize;
-        if (channelIndexIn != 3) vcsq12(rValue, vCoul, channelIndex);
+        if (channelIndexIn != 3) vCoul = twoSphereCoulomb(rValue, channelIndex);
         vRay[i] += vCoul;
     }
 }

@@ -17,12 +17,12 @@ struct Kinematics {
     // === Distorted-wave fields ===
     double rScts[3];     // → reaction.distortedWave: scattering radii (fm)
     double aScts[3];     // → reaction.distortedWave: asymptotic matching radii (fm)
-    double rcScts[3];    // → reaction.distortedWave: Coulomb scattering radii (fm)
+    double coulombRadiusByChannel[3];          // Coulomb radius rC per scattering channel [1..2] (fm)
     int    lOutMax;       // → reaction.distortedWave: L_max for outgoing channel (= lInMost + lxMax; see CWF_scattering.cpp:275, probe_print.cpp:1019)
     int    lCrit;        // → reaction.distortedWave: critical L
     double etaCh[3];    // → reaction.distortedWave: Sommerfeld parameter eta
-    double rcSctP[3];    // → reaction.distortedWave: projectile Coulomb radii (fm)
-    double rcSctT[3];    // → reaction.distortedWave: target Coulomb radii (fm)
+    double chargeRadiusProjByChannel[3];       // projectile charge-sphere radius per scattering channel [1..2] (fm)
+    double chargeRadiusTargetByChannel[3];     // target charge-sphere radius per scattering channel [1..2] (fm)
     int    lCrits[3];    // → reaction.distortedWave: critical L per channel
     double tauRatio[3]; // → reaction.distortedWave: mass ratios for Coulomb
     // === Pure kinematics ===

@@ -152,51 +152,58 @@ void Reaction::makePotential(int channelIndexIn, int& returnCode)
 
 
 // ============================================================================
-// REQUIV — radius of the uniform charge distribution with the same rms radius
-// as the Fermi distribution that fits electron scattering (Fortran REQUIV,
-// MHM 4/25/76):
-//   A > 16:      Bohr-Mottelson Fermi shape, rms radius integrated numerically;
-//   3 <= A <= 16: Landolt-Bornstein values (3He: 2.37 fm);
-//   A < 3:       0.
-// The Fortran constants without a D exponent are single precision; they are
-// kept as float literals so the result is bit-identical.
+// equivalentChargeRadius — radius of the uniform charge sphere that has the
+// same rms radius as the nucleus' measured (electron-scattering) charge
+// distribution. Used for folded Coulomb when no charge radius is given.
+//   A < 3:        0 (point charge)
+//   3 <= A <= 16: tabulated (Landolt-Bornstein, Nuclear Radii, 1967); 3He 2.37 fm
+//   A > 16:       Fermi distribution with Bohr-Mottelson parameters, rms radius
+//                 integrated numerically (trapezoid rule).
+// Returns the radius (fm) and the reduced radius radius / A^(1/3).
+// Port of Fortran REQUIV (M. H. Macfarlane, 1976). The constants are double
+// precision: the reference binary evaluates them as real*8 (with float
+// literals the radius moves by ~1e-6 fm and the cross sections by ~1e-5).
 // ============================================================================
-static void equivalentChargeRadius(double& rEq, double& r0Eq, int iz, int ia)
+static void equivalentChargeRadius(double& radius, double& reducedRadius, int charge, int massNumber)
 {
-    static const double rmsR[14] = {
-        2.18f, 2.16f, 2.67f, 3.22f, 3.13f, 3.1f, 3.12f, 3.16f, 3.12f, 3.17f, 2.99f,
-        3.18f, 3.35f, 3.54f };
-    const double a = ia;
-    const double aCube = std::pow(a, 1.0 / 3.0);
-    if (ia <= 16) {
-        if (iz == 2 && ia == 3)  rEq = 2.37f;
-        else if (ia < 3)         rEq = 0;
-        else                     rEq = rmsR[ia - 3];
+    // rms-equivalent uniform radii for A = 3 .. 16 (fm)
+    static const double tabulatedRadius[14] = {
+        2.18, 2.16, 2.67, 3.22, 3.13, 3.1, 3.12, 3.16, 3.12, 3.17, 2.99,
+        3.18, 3.35, 3.54 };
+    const double a = massNumber;
+    const double aCubeRoot = std::pow(a, 1.0 / 3.0);
+    if (massNumber <= 16) {
+        if (charge == 2 && massNumber == 3) radius = 2.37;   // 3He
+        else if (massNumber < 3)            radius = 0;
+        else                                radius = tabulatedRadius[massNumber - 3];
     } else {
-        const double eps = 1.0e-08;
-        const int nSteps = 40;
-        const double rc = 1.12f * aCube - .86f / aCube;
-        const double diff = .54;
-        const double rTop = rc + diff * std::log(1.0 / eps);
-        const double h = rTop / nSteps;
-        double xNorm = 0, rSq = 0;
-        double exFac = std::exp(-rc / diff);
-        const double dEx = std::exp(h / diff);
+        // Fermi shape rho(r) = 1 / (1 + exp((r - halfDensityRadius) / diffuseness)),
+        // integrated out to where it has fallen to `tailCut`.
+        const double tailCut = 1.0e-08;
+        const int nIntervals = 40;
+        const double halfDensityRadius = 1.12 * aCubeRoot - .86 / aCubeRoot;
+        const double diffuseness = .54;
+        const double rOuter = halfDensityRadius + diffuseness * std::log(1.0 / tailCut);
+        const double step = rOuter / nIntervals;
+        double normalization = 0;          // sum of r^2 rho(r)
+        double secondMoment = 0;           // sum of r^4 rho(r)
+        double expTerm = std::exp(-halfDensityRadius / diffuseness);   // exp((r - R)/a) at r = 0
+        const double expStepFactor = std::exp(step / diffuseness);
         double r = 0;
         do {
-            double wt = 1;
-            if (r == 0 || r == rTop) wt = .5;
+            const double weight = (r == 0 || r == rOuter) ? .5 : 1;
             const double r2 = r * r;
             const double r4 = r2 * r2;
-            const double exF = 1 / (1 + exFac);
-            xNorm += r2 * exF * wt;
-            rSq += r4 * exF * wt;
-            r += h;
-            exFac *= dEx;
-        } while (r <= rTop);
-        rEq = std::sqrt((5 * rSq) / (3 * xNorm));
+            const double density = 1 / (1 + expTerm);
+            normalization += r2 * density * weight;
+            secondMoment += r4 * density * weight;
+            r += step;
+            expTerm *= expStepFactor;
+        } while (r <= rOuter);
+        // uniform sphere of radius R has <r^2> = 3 R^2 / 5
+        radius = std::sqrt((5 * secondMoment) / (3 * normalization));
     }
-    r0Eq = rEq / aCube;
+    reducedRadius = radius / aCubeRoot;
 }
 
 // ============================================================================
@@ -250,11 +257,11 @@ bool Reaction::setupOpticalPotential()
         } else if (reaction.opticalPotentialParams.rI == reaction.internalState.undefValue) {
             reaction.opticalPotentialParams.rI = reaction.integrationGrid.R;
             reaction.opticalPotentialParams.rI0 = reaction.opticalPotentialParams.R0;
-            reaction.internalState.wasSet[1] = TRUE_F;
+            reaction.internalState.wasSet[WasSet::ImagRadius] = TRUE_F;
         }
         if (reaction.opticalPotentialParams.aI == reaction.internalState.undefValue) {
             reaction.opticalPotentialParams.aI = reaction.opticalPotentialParams.A;
-            reaction.internalState.wasSet[2] = TRUE_F;
+            reaction.internalState.wasSet[WasSet::ImagDiffuseness] = TRUE_F;
         }
     }
 
@@ -263,11 +270,11 @@ bool Reaction::setupOpticalPotential()
             reaction.opticalPotentialParams.rSo = reaction.opticalPotentialParams.rSo0 * reaction.internalState.r0Mass;
         } else if (reaction.opticalPotentialParams.rSo == reaction.internalState.undefValue) {
             reaction.opticalPotentialParams.rSo = reaction.integrationGrid.R;
-            reaction.internalState.wasSet[3] = TRUE_F;
+            reaction.internalState.wasSet[WasSet::SpinOrbitRadius] = TRUE_F;
         }
         if (reaction.opticalPotentialParams.aSo == reaction.internalState.undefValue) {
             reaction.opticalPotentialParams.aSo = reaction.opticalPotentialParams.A;
-            reaction.internalState.wasSet[4] = TRUE_F;
+            reaction.internalState.wasSet[WasSet::SpinOrbitDiffuseness] = TRUE_F;
         }
     }
 
@@ -276,9 +283,9 @@ bool Reaction::setupOpticalPotential()
             reaction.opticalPotentialParams.rSoi = reaction.opticalPotentialParams.rSoi0 * reaction.internalState.r0Mass;
         } else if (reaction.opticalPotentialParams.rSoi == reaction.internalState.undefValue) {
             reaction.opticalPotentialParams.rSoi = reaction.opticalPotentialParams.rSo;
-            reaction.internalState.wasSet[5] = TRUE_F;
+            reaction.internalState.wasSet[WasSet::ImagSpinOrbitRadius] = TRUE_F;
         }
-        reaction.internalState.wasSet[6] = (reaction.opticalPotentialParams.aSoi == reaction.internalState.undefValue);
+        reaction.internalState.wasSet[WasSet::ImagSpinOrbitDiffuseness] = (reaction.opticalPotentialParams.aSoi == reaction.internalState.undefValue);
         if (reaction.opticalPotentialParams.aSoi == reaction.internalState.undefValue) reaction.opticalPotentialParams.aSoi = reaction.opticalPotentialParams.aSo;
     }
 
@@ -288,63 +295,69 @@ bool Reaction::setupOpticalPotential()
             reaction.opticalPotentialParams.rSi = reaction.opticalPotentialParams.rSi0 * reaction.internalState.r0Mass;
         } else if (reaction.opticalPotentialParams.rSi == reaction.internalState.undefValue) {
             reaction.opticalPotentialParams.rSi = reaction.opticalPotentialParams.rI;
-            reaction.internalState.wasSet[7] = TRUE_F;
+            reaction.internalState.wasSet[WasSet::SurfaceRadius] = TRUE_F;
         }
-        reaction.internalState.wasSet[8] = (reaction.opticalPotentialParams.aSi == reaction.internalState.undefValue);
+        reaction.internalState.wasSet[WasSet::SurfaceDiffuseness] = (reaction.opticalPotentialParams.aSi == reaction.internalState.undefValue);
         if (reaction.opticalPotentialParams.aSi == reaction.internalState.undefValue) reaction.opticalPotentialParams.aSi = reaction.opticalPotentialParams.aI;
     }
 
-    // Coulomb
+    // Coulomb radius rC. Order of precedence:
+    //   rC0 given          -> rC = rC0 * r0Mass
+    //   rC given           -> used as is
+    //   neither, zp*zt = 0 -> placeholder rC = 1 fm (no Coulomb force)
+    //   neither, scattering channel -> folded Coulomb: projectile and target
+    //        are uniform charge spheres, rC = chargeRadiusProj + chargeRadiusTarget
+    //   neither, bound-state channel -> error
+    // In a scattering channel with rC known, the projectile is a point charge
+    // (chargeRadiusProj = 0) and the target a sphere of radius rC.
     if (reaction.charges.zProj != NOTDEF_INT && reaction.charges.zTarget != NOTDEF_INT) {
-        auto& p = reaction.opticalPotentialParams;
-        auto& m = reaction.masses;
+        auto& pot = reaction.opticalPotentialParams;
+        auto& wasSet = reaction.internalState.wasSet;
         const double undef = reaction.internalState.undefValue;
-        const int next = reaction.flags.hasNextBlock;
-        // hasNextBlock: 1/2 = projectile/target bound state, 3/4 = incoming/
-        // outgoing scattering, 6 = elastic (Fortran NEXT; 21 is unused here).
-        const bool scattering = (next == 3 || next == 4 || next == 6);
-        if (p.rC0 != undef) {
-            p.rC = p.rC0 * reaction.internalState.r0Mass;
-        } else if (p.rC == undef) {
-            // Fortran: RC = 1 placeholder (fine for zero charge product).
-            p.rC = 1.0;
-            reaction.internalState.wasSet[9] = TRUE_F;
+        const int block = reaction.flags.hasNextBlock;   // 1/2 bound states, 3/4 incoming/outgoing, 6 elastic
+        const bool isScatteringChannel = (block == 3 || block == 4 || block == 6);
+
+        // One side (projectile or target) of a folded Coulomb potential: from
+        // the reduced radius if given, else the given radius, else the
+        // equivalent uniform radius of that nucleus (undone by clearChannel).
+        auto resolveChargeRadius = [&](double& radius, double& reducedRadius, double mass,
+                                       int charge, int wasSetSlot) {
+            if (reducedRadius != undef) {
+                radius = reducedRadius * std::pow(mass, 1.0 / 3.0);
+            } else if (radius == undef) {
+                equivalentChargeRadius(radius, reducedRadius, charge, (int)(mass + .5));
+                reducedRadius = undef;
+                wasSet[wasSetSlot] = TRUE_F;
+            }
+        };
+
+        if (pot.rC0 != undef) {
+            pot.rC = pot.rC0 * reaction.internalState.r0Mass;
+        } else if (pot.rC == undef) {
+            pot.rC = 1.0;
+            wasSet[WasSet::CoulombRadius] = TRUE_F;
             if (reaction.charges.zProj * reaction.charges.zTarget != 0) {
-                if (!scattering) {
+                if (!isScatteringChannel) {
                     std::printf("\n**** RC OR RC0 MUST BE DEFINED FOR BS.\n");
-                    p.rC0 = undef;
-                    p.rC = undef;
-                    reaction.internalState.wasSet[9] = FALSE_F;
+                    pot.rC0 = undef;
+                    pot.rC = undef;
+                    wasSet[WasSet::CoulombRadius] = FALSE_F;
                     ok = false;
                 } else {
-                    // Neither RC nor RC0: folded Coulomb, RC = RCP + RCT, each
-                    // from RC0P/RC0T or the equivalent uniform charge radius.
-                    if (m.rc0Proj != undef) {
-                        m.rcProj = m.rc0Proj * std::pow(m.massProj, 1.0 / 3.0);
-                    } else if (m.rcProj == undef) {
-                        equivalentChargeRadius(m.rcProj, m.rc0Proj, reaction.charges.zProj,
-                                               (int)(m.massProj + .5));
-                        m.rc0Proj = undef;
-                        reaction.internalState.wasSet[10] = TRUE_F;
-                    }
-                    if (m.rc0Target != undef) {
-                        m.rcTarget = m.rc0Target * std::pow(m.massTgt, 1.0 / 3.0);
-                    } else if (m.rcTarget == undef) {
-                        equivalentChargeRadius(m.rcTarget, m.rc0Target, reaction.charges.zTarget,
-                                               (int)(m.massTgt + .5));
-                        m.rc0Target = undef;
-                        reaction.internalState.wasSet[11] = TRUE_F;
-                    }
-                    p.rC = m.rcProj + m.rcTarget;
+                    resolveChargeRadius(pot.chargeRadiusProj, pot.chargeRadius0Proj,
+                                        reaction.masses.massProj, reaction.charges.zProj,
+                                        WasSet::ChargeRadiusProj);
+                    resolveChargeRadius(pot.chargeRadiusTarget, pot.chargeRadius0Target,
+                                        reaction.masses.massTgt, reaction.charges.zTarget,
+                                        WasSet::ChargeRadiusTarget);
+                    pot.rC = pot.chargeRadiusProj + pot.chargeRadiusTarget;
                     return ok;
                 }
             }
         }
-        // RC given (or zero charge): scattering channels use the point-sphere
-        // form, RCP = 0, RCT = RC (Fortran label 700; USETARGET not supported).
-        if (scattering) {
-            m.rcProj = 0;
-            m.rcTarget = p.rC;
+        if (isScatteringChannel) {
+            pot.chargeRadiusProj = 0;
+            pot.chargeRadiusTarget = pot.rC;
         }
     } else {
         std::printf("\n**** ZP AND ZT MUST ALWAYS BE DEFINED.\n");

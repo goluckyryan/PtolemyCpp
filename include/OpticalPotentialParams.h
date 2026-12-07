@@ -29,6 +29,14 @@ struct OpticalPotentialParams {
     double rSi0;    // surface imaginary radius parameter
     double rC;      // Coulomb radius (scaled = rC * A^1/3)
     double rC0;     // Coulomb radius parameter (bare)
+    // Folded Coulomb (scattering channels with neither rC nor rC0 given): the
+    // projectile and the target are uniform charge spheres of these radii and
+    // rC = chargeRadiusProj + chargeRadiusTarget. With rC given, the projectile
+    // is a point charge: chargeRadiusProj = 0, chargeRadiusTarget = rC.
+    double chargeRadiusProj;     // projectile charge-sphere radius (fm)  [Fortran RCP]
+    double chargeRadiusTarget;   // target charge-sphere radius (fm)      [Fortran RCT]
+    double chargeRadius0Proj;    // reduced: chargeRadiusProj = chargeRadius0Proj * A_proj^(1/3)   [RC0P]
+    double chargeRadius0Target;  // reduced: chargeRadiusTarget = chargeRadius0Target * A_targ^(1/3) [RC0T]
     // L-value limits for amplitude sum
     double alMnMt;  // minimum L (as float)
     double alMxMt;  // maximum L (as float)

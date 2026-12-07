@@ -175,10 +175,10 @@ void Reaction::applyDefaults()
         opticalPotentialParams.rSi0  = undefValue;
         opticalPotentialParams.rC    = undefValue;
         opticalPotentialParams.rC0   = undefValue;
-        masses.rcProj   = undefValue;
-        masses.rcTarget   = undefValue;
-        masses.rc0Proj  = undefValue;
-        masses.rc0Target  = undefValue;
+        opticalPotentialParams.chargeRadiusProj   = undefValue;
+        opticalPotentialParams.chargeRadiusTarget   = undefValue;
+        opticalPotentialParams.chargeRadius0Proj  = undefValue;
+        opticalPotentialParams.chargeRadius0Target  = undefValue;
         // Masses — massesArr[0..4] = mass_a, mass_b, mass_A, mass_B, mass_x
         // (aMs()[1..5] positional accessor over Reaction::Masses::massesArr).
         masses.aM        = undefValue;

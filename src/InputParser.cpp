@@ -735,6 +735,11 @@ bool InputParser::tryOmToken(const std::vector<std::string>& toks, size_t& i, Pa
         if (getDouble(tok, "RSO",  dv)) { om.rSo  = dv; om.hasRSO  = true; return true; }
         if (getDouble(tok, "RSOI", dv)) { om.rSoi = dv; om.hasRSOI = true; return true; }
         if (getDouble(tok, "RC",   dv)) { om.rC   = dv; om.hasRC   = true; return true; }
+        // Folded Coulomb charge-sphere radii: absolute (RCP/RCT) or reduced (RC0P/RC0T)
+        if (getDouble(tok, "RCP",  dv)) { om.chargeRadiusProj    = dv; om.hasChargeRadiusProj    = true; return true; }
+        if (getDouble(tok, "RCT",  dv)) { om.chargeRadiusTarget  = dv; om.hasChargeRadiusTarget  = true; return true; }
+        if (getDouble(tok, "RC0P", dv)) { om.chargeRadius0Proj   = dv; om.hasChargeRadius0Proj   = true; return true; }
+        if (getDouble(tok, "RC0T", dv)) { om.chargeRadius0Target = dv; om.hasChargeRadius0Target = true; return true; }
         // Also accept "W" as alias for vI
         if (getDouble(tok, "W",    dv)) { om.vI   = dv; om.hasVI   = true; return true; }
 
@@ -767,6 +772,10 @@ bool InputParser::tryOmToken(const std::vector<std::string>& toks, size_t& i, Pa
         if (tryBare("RSO",  om.rSo,  om.hasRSO))  return true;
         if (tryBare("RSOI", om.rSoi, om.hasRSOI)) return true;
         if (tryBare("RC",   om.rC,   om.hasRC))   return true;
+        if (tryBare("RCP",  om.chargeRadiusProj,    om.hasChargeRadiusProj))    return true;
+        if (tryBare("RCT",  om.chargeRadiusTarget,  om.hasChargeRadiusTarget))  return true;
+        if (tryBare("RC0P", om.chargeRadius0Proj,   om.hasChargeRadius0Proj))   return true;
+        if (tryBare("RC0T", om.chargeRadius0Target, om.hasChargeRadius0Target)) return true;
         if (tryBare("W",    om.vI,   om.hasVI))   return true;
     }
     return false;
@@ -1153,6 +1162,11 @@ static void setOMparams(const ParsedInput::OMParams& om, Reaction& reaction) {
     if (om.hasRSO  && !om.hasRSO0)  { p.rSo  = om.rSo;  p.rSo0  = undef; }
     if (om.hasRSOI && !om.hasRSOI0) { p.rSoi = om.rSoi; p.rSoi0 = undef; }
     if (om.hasRC   && !om.hasRC0)   { p.rC   = om.rC;   p.rC0   = undef; }
+    // Folded Coulomb radii; a reduced radius given in the block wins.
+    if (om.hasChargeRadius0Proj)   p.chargeRadius0Proj   = om.chargeRadius0Proj;
+    else if (om.hasChargeRadiusProj)   { p.chargeRadiusProj   = om.chargeRadiusProj;   p.chargeRadius0Proj   = undef; }
+    if (om.hasChargeRadius0Target) p.chargeRadius0Target = om.chargeRadius0Target;
+    else if (om.hasChargeRadiusTarget) { p.chargeRadiusTarget = om.chargeRadiusTarget; p.chargeRadius0Target = undef; }
     if (om.hasA)    reaction.opticalPotentialParams.A    = om.a;
     if (om.hasVI)   reaction.opticalPotentialParams.vI   = om.vI;
     if (om.hasRI0)  reaction.opticalPotentialParams.rI0  = om.rI0;
@@ -1453,7 +1467,7 @@ void InputParser::applyToCommons(Reaction& reaction) {
 
         // Match legacy CONTRL: nothing saved/restored around CLRCHN(4).
         // CLRCHN clears E/aM/massProj/massTgt to undefValue (and eLab if
-        // wasSet[16] is set), but its L800 block (stripPickup==0 &&
+        // wasSet[WasSet::ELab] is set), but its L800 block (stripPickup==0 &&
         // iDone==12) restores all the per-channel-1 values the prologue
         // needs. Saving the OUTGOING-channel values across CLRCHN(4) and
         // re-applying them after pollutes commons relative to legacy.

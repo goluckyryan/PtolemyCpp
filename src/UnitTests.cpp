@@ -15,7 +15,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
-void setVsq(double rr1, double rr2, int iz1, int iz2, int k);  // seeds vcsq12 (source_misc.cpp)
+#include "coulomb_utils.h"                // two-sphere Coulomb (setupTwoSphereCoulomb)
 #include <cstdio>
 #include <cmath>
 #include <vector>
@@ -441,7 +441,7 @@ static void test_optical_potential_bit_identity() {
         op.fillSurface(10.0, 6.0, 0.65);
         checkGolden("fillSurface golden (V=10,R=6,a=0.65)", op, kGoldenSurface);
     }
-    setVsq(7.0, 4.0, 82, 8, 1);  // seed vcsq12 sphere pair 1 (Pb+O, r1=7,r2=4)
+    setupTwoSphereCoulomb(7.0, 4.0, 82, 8, 1);  // sphere pair in slot 1 (Pb+O, R1=7, R2=4)
     {   // fillCoulomb vs captured golden (CoulombPotential deleted in Phase E)
         OpticalPotential op; op.resize(200, 0.0, 0.10);
         op.fillCoulomb(1, 1);

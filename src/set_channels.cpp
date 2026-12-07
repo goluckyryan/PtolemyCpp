@@ -265,7 +265,7 @@ void Reaction::setChannel(int channelIndex, int& returnCode)
     // At last E is defined. For incoming wave define eCm, eLab
     if (channelIndex == 3 || channelIndex == 6) {
         this->energies.eCm = this->energies.E;
-        this->internalState.wasSet[16] = (this->energies.eLab == this->internalState.undefValue && channelIndex == 6);
+        this->internalState.wasSet[WasSet::ELab] = (this->energies.eLab == this->internalState.undefValue && channelIndex == 6);
         this->energies.eLab = this->energies.E * cmToLab;
     }
 
@@ -293,14 +293,14 @@ void Reaction::setChannel(int channelIndex, int& returnCode)
         }
     }
 
-    this->internalState.wasSet[12] = (jProjOld != (int)this->angMom.jProj);
-    this->internalState.wasSet[13] = (jOld != (int)this->angMom.J);
-    this->internalState.wasSet[14] = (lOld != this->angMom.L);
-    this->internalState.wasSet[29] = (this->angMom.parity != parityOld);
+    this->internalState.wasSet[WasSet::JProj] = (jProjOld != (int)this->angMom.jProj);
+    this->internalState.wasSet[WasSet::JTotal] = (jOld != (int)this->angMom.J);
+    this->internalState.wasSet[WasSet::L] = (lOld != this->angMom.L);
+    this->internalState.wasSet[WasSet::Parity] = (this->angMom.parity != parityOld);
 
     // Set asymptopia if needed
     if (this->integrationGrid.asymptopia == this->internalState.undefValue) {
-        this->internalState.wasSet[15] = 1;
+        this->internalState.wasSet[WasSet::Asymptopia] = 1;
         this->integrationGrid.asymptopia = this->integrationGrid.boundAsy;
         if (boundIndex == 0) this->integrationGrid.asymptopia = std::fabs(this->integrationGrid.scatAsy);
     }

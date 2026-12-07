@@ -1,74 +1,81 @@
-// coulomb_utils.cpp — Coulomb potential between two uniform spheres
-// (Poling et al. Phys.Rev.C13,648,1976): setVsq precomputes the per-sphere-pair
-// coefficients, vcsq12 evaluates V(r) for a pair. DO NOT alter the math —
-// the sphere-split kernel is bit-identical-critical.
+// coulomb_utils.cpp — Coulomb potential between two uniform charge spheres
+// (Poling et al., Phys. Rev. C 13, 648 (1976)); port of Fortran SETVSQ/VCSQ12.
+//
+// setupTwoSphereCoulomb() precomputes the coefficients for one sphere pair and
+// stores them in a slot; twoSphereCoulomb() evaluates V(r) for that slot.
+// Slots: 1 = incoming channel, 2 = outgoing channel (projectile-target),
+// 3 = core-core pair of the transfer form factor.
+//
+// The arithmetic (operation order included) is kept exactly as in Fortran:
+// results must stay bit-identical with the reference binary.
 
 #include "coulomb_utils.h"
 #include "Constants.h"
 #include <cstdio>
 #include <cmath>
 
-// File-scope arrays shared between setVsq and vcsq12
-static double vcsq12R1[4] = {}, vcsq12R2[4] = {}, vcsq12Vc0[4] = {};
-static double vcsq12A[4] = {}, vcsq12B[4] = {}, vcsq12C[4] = {};
-static double vcsq12D[4] = {}, vcsq12E[4] = {}, vcsq12F[4] = {};
-static double vcsq12X[4] = {}, vcsq12Y[4] = {};
+namespace {
+struct TwoSphereCoulomb {
+    double outerRadius = 0;        // larger sphere radius R1 (fm)
+    double innerRadius = 0;        // smaller sphere radius R2 (fm)
+    double pointStrength = 0;      // Z1 Z2 e^2 (MeV fm): V = pointStrength / r outside
+    // Overlap region (R1 - R2 < r < R1 + R2): V = (a + b r + c r^2 + d r^3 + e r^4 + f r^6) / r
+    double a = 0, b = 0, c = 0, d = 0, e = 0, f = 0;
+    // Smaller sphere inside the larger (r <= R1 - R2): V = insideConstant + insideQuadratic r^2
+    double insideConstant = 0, insideQuadratic = 0;
+};
+TwoSphereCoulomb slots[4];   // [1..3]
+}  // namespace
 
-void vcsq12(double rValue, double& x, int k)
+double twoSphereCoulomb(double r, int slot)
 {
-    // Coulomb potential between two uniform spheres (Poling et al. Phys.Rev.C13,648,1976)
-    // Uses coefficients precomputed by setVsq for sphere pair k (1-indexed).
-    // Three regions: outside (point-charge), fully inside (quadratic), partial overlap (polynomial/r).
-    double r1 = vcsq12R1[k];  // larger radius (enforced by setVsq)
-    double r2 = vcsq12R2[k];  // smaller radius
-    if (rValue >= r1 + r2) {
-        // Outside both spheres: point-charge Coulomb
-        x = vcsq12Vc0[k] / rValue;
-    } else if (rValue <= r1 - r2) {
-        // Fully inside larger sphere: quadratic formula
-        x = vcsq12X[k] + vcsq12Y[k] * rValue * rValue;
+    const TwoSphereCoulomb& s = slots[slot];
+    double v;
+    if (r >= s.outerRadius + s.innerRadius) {
+        v = s.pointStrength / r;                                   // spheres apart: point charges
+    } else if (r <= s.outerRadius - s.innerRadius) {
+        v = s.insideConstant + s.insideQuadratic * r * r;          // one sphere inside the other
     } else {
-        // Partial overlap: polynomial / r
-        double r = rValue;
-        x = vcsq12A[k] + r*(vcsq12B[k] + r*(vcsq12C[k] + r*(vcsq12D[k]
-              + r*(vcsq12E[k] + r*r*vcsq12F[k]))));
-        x = x / r;
+        v = s.a + r*(s.b + r*(s.c + r*(s.d + r*(s.e + r*r*s.f)))); // partial overlap
+        v = v / r;
     }
-    if (k <= 2 && !std::isfinite(x))
-        std::fprintf(stderr, "VCSQ12_NAN K=%d rValue=%.5e R1=%.5e R2=%.5e VC0=%.5e X=%.5e\n",
-            k, rValue, r1, r2, vcsq12Vc0[k], x);
+    if (slot <= 2 && !std::isfinite(v))
+        std::fprintf(stderr, "twoSphereCoulomb: non-finite V at slot %d r=%.5e R1=%.5e R2=%.5e Z1Z2e2=%.5e V=%.5e\n",
+                     slot, r, s.outerRadius, s.innerRadius, s.pointStrength, v);
+    return v;
 }
 
-void setVsq(double rr1, double rr2, int iz1, int iz2, int k)
+void setupTwoSphereCoulomb(double radius1, double radius2, int charge1, int charge2, int slot)
 {
-    // Computes coefficients for Coulomb potential between two uniform spheres
-    vcsq12R1[k] = rr1;
-    vcsq12R2[k] = rr2;
-    vcsq12Vc0[k] = iz1 * iz2 * (Constants::hbar_c / Constants::fine_structure_inv);
-    if (vcsq12R1[k] < vcsq12R2[k]) {
-        double swapTemp = vcsq12R2[k]; vcsq12R2[k] = vcsq12R1[k]; vcsq12R1[k] = swapTemp;
+    TwoSphereCoulomb& s = slots[slot];
+    s.outerRadius = radius1;
+    s.innerRadius = radius2;
+    s.pointStrength = charge1 * charge2 * (Constants::hbar_c / Constants::fine_structure_inv);
+    if (s.outerRadius < s.innerRadius) {
+        double swapTemp = s.innerRadius; s.innerRadius = s.outerRadius; s.outerRadius = swapTemp;
     }
-    double r1Sq = vcsq12R1[k] * vcsq12R1[k];
-    double r2Sq = vcsq12R2[k] * vcsq12R2[k];
-    double r13 = r1Sq * vcsq12R1[k];
-    if (vcsq12R2[k] != 0.0) {
-        double r14 = r13 * vcsq12R1[k];
-        double r15 = r14 * vcsq12R1[k];
-        double r16 = r15 * vcsq12R1[k];
-        double r23 = r2Sq * vcsq12R2[k];
-        double r24 = r23 * vcsq12R2[k];
-        double r25 = r24 * vcsq12R2[k];
-        double r26 = r25 * vcsq12R2[k];
-        double r12C = r13 * r23;
-        double v = vcsq12Vc0[k] / r12C;
-        vcsq12A[k] = (v * (r16 - 9*r14*r2Sq + 16*r12C - 9*r1Sq*r24 + r26)) / 32;
-        vcsq12B[k] = -(3*v * (r15 - 5*r13*r2Sq - 5*r1Sq*r23 + r25)) / 20;
-        vcsq12C[k] = (9*v * (r14 - 2*r1Sq*r2Sq + r24)) / 32;
-        vcsq12D[k] = -(v * (r13 + r23)) / 4;
-        vcsq12E[k] = (3*v * (r1Sq + r2Sq)) / 32;
-        vcsq12F[k] = -v / 160;
+    const double R1 = s.outerRadius, R2 = s.innerRadius;
+    const double R1sq = R1 * R1;
+    const double R2sq = R2 * R2;
+    const double R1cube = R1sq * R1;
+    if (R2 != 0.0) {
+        const double R1p4 = R1cube * R1;
+        const double R1p5 = R1p4 * R1;
+        const double R1p6 = R1p5 * R1;
+        const double R2cube = R2sq * R2;
+        const double R2p4 = R2cube * R2;
+        const double R2p5 = R2p4 * R2;
+        const double R2p6 = R2p5 * R2;
+        const double R1cubeR2cube = R1cube * R2cube;
+        const double v = s.pointStrength / R1cubeR2cube;
+        s.a = (v * (R1p6 - 9*R1p4*R2sq + 16*R1cubeR2cube - 9*R1sq*R2p4 + R2p6)) / 32;
+        s.b = -(3*v * (R1p5 - 5*R1cube*R2sq - 5*R1sq*R2cube + R2p5)) / 20;
+        s.c = (9*v * (R1p4 - 2*R1sq*R2sq + R2p4)) / 32;
+        s.d = -(v * (R1cube + R2cube)) / 4;
+        s.e = (3*v * (R1sq + R2sq)) / 32;
+        s.f = -v / 160;
     }
-    if (vcsq12R1[k] == 0.0) return;
-    vcsq12X[k] = 0.3 * (5*r1Sq - r2Sq) * (vcsq12Vc0[k] / r13);
-    vcsq12Y[k] = -0.5 * (vcsq12Vc0[k] / r13);
+    if (R1 == 0.0) return;
+    s.insideConstant = 0.3 * (5*R1sq - R2sq) * (s.pointStrength / R1cube);
+    s.insideQuadratic = -0.5 * (s.pointStrength / R1cube);
 }

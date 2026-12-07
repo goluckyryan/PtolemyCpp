@@ -1,5 +1,5 @@
 #pragma once
-// Masses.h — reaction masses / Coulomb radii block
+// Masses.h — reaction masses block
 // Extracted from Reaction.h. Member: reaction.masses.
 // aMs(reaction) returns masses.massesArr.data() - 1 (1-based);
 // AMPTS(reaction) = &masses.massProj (2 contiguous doubles).
@@ -14,8 +14,4 @@ struct Masses {
     double amxcs[6];      // 1-based [1..5]: cross section mass numbers, channels 1..5
     double amxcgs[6];     // 1-based [1..5]: center-of-mass corrected mass numbers, channels 1..5
     double amxgPt[3];     // 1-based [1..2]: mass numbers for gamma-phi transfer vertices
-    double rcProj;           // Coulomb radius for projectile (fm; rC * massProj^(1/3))
-    double rcTarget;           // Coulomb radius for target (fm; rC * massTgt^(1/3))
-    double rc0Proj;          // Coulomb radius parameter for projectile (fm; bare)
-    double rc0Target;          // Coulomb radius parameter for target (fm; bare)
 };

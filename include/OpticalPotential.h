@@ -54,5 +54,5 @@ public:
     void fillWoodsSaxon(double V, double R, double a);   // central WS (potForm 1)
     void fillSpinOrbit (double V, double R, double a);   // derivative-WS/r (potForm 2)
     void fillSurface   (double V, double R, double a);   // derivative-WS (potForm 3)
-    void fillCoulomb   (int channelIndex, int channelIndexIn);  // vcsq12 sphere/point
+    void fillCoulomb   (int channelIndex, int channelIndexIn);  // two-sphere Coulomb (coulomb_utils)
 };

@@ -594,8 +594,8 @@ void Reaction::probePrint(int& returnCode)
         if (rC0 != undefValue) rC = r0Mass * rC0;
 
         // Always use point and sphere Coulomb for effective excitation
-        this->masses.rcProj = 0.0;
-        this->masses.rcTarget = rC;
+        this->opticalPotentialParams.chargeRadiusProj = 0.0;
+        this->opticalPotentialParams.chargeRadiusTarget = rC;
 
         if (rI == undefValue) rI = R;
 

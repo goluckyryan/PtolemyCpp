@@ -34,10 +34,10 @@ void Reaction::clearChannel(int channelIndex)
     double& R0     = reaction.opticalPotentialParams.R0;
     double& rC     = reaction.opticalPotentialParams.rC;
     double& rC0    = reaction.opticalPotentialParams.rC0;
-    double& rcProj    = reaction.masses.rcProj;
-    double& rcTarget    = reaction.masses.rcTarget;
-    double& rc0Proj   = reaction.masses.rc0Proj;
-    double& rc0Target   = reaction.masses.rc0Target;
+    double& chargeRadiusProj    = reaction.opticalPotentialParams.chargeRadiusProj;
+    double& chargeRadiusTarget    = reaction.opticalPotentialParams.chargeRadiusTarget;
+    double& chargeRadius0Proj   = reaction.opticalPotentialParams.chargeRadius0Proj;
+    double& chargeRadius0Target   = reaction.opticalPotentialParams.chargeRadius0Target;
     double& rI     = reaction.opticalPotentialParams.rI;
     double& rI0    = reaction.opticalPotentialParams.rI0;
     double& rSo    = reaction.opticalPotentialParams.rSo;
@@ -75,8 +75,8 @@ void Reaction::clearChannel(int channelIndex)
         rSoi0 = undefValue;
         rSi0  = undefValue;
         rC0   = undefValue;
-        rc0Proj  = undefValue;
-        rc0Target  = undefValue;
+        chargeRadius0Proj  = undefValue;
+        chargeRadius0Target  = undefValue;
         asymptopia = undefValue;
     };
 
@@ -99,8 +99,8 @@ void Reaction::clearChannel(int channelIndex)
             if (rSoi0 != undefValue) rSoi = undefValue;
             if (rSi0  != undefValue) rSi  = undefValue;
             if (rC0  != undefValue) rC  = undefValue;
-            if (rc0Proj != undefValue) rcProj = undefValue;
-            if (rc0Target != undefValue) rcTarget = undefValue;
+            if (chargeRadius0Proj != undefValue) chargeRadiusProj = undefValue;
+            if (chargeRadius0Target != undefValue) chargeRadiusTarget = undefValue;
             // after VTR..VTPI removal). The loop was a 1-based off-by-one
             // (touched RTRI..ATR-1) and the targets are now gone anyway.
             if (eLab != undefValue) E = undefValue;
@@ -117,8 +117,8 @@ void Reaction::clearChannel(int channelIndex)
         massTgt  = undefValue;
         R    = undefValue;
         rC   = undefValue;
-        rcProj  = undefValue;
-        rcTarget  = undefValue;
+        chargeRadiusProj  = undefValue;
+        chargeRadiusTarget  = undefValue;
         rI   = undefValue;
         rSo  = undefValue;
         rSoi = undefValue;
@@ -192,34 +192,34 @@ void Reaction::clearChannel(int channelIndex)
     // WE ALWAYS UNDEFINE PARAMETERS THAT WERE SET TO OTHER PARAMETERS
     // BY SETPOT  (L400 block)
     //
-    if (reaction.internalState.wasSet[1]) {
+    if (reaction.internalState.wasSet[WasSet::ImagRadius]) {
         rI0   = undefValue;
     }
-    if (reaction.internalState.wasSet[2]) {
+    if (reaction.internalState.wasSet[WasSet::ImagDiffuseness]) {
         aI    = undefValue;
     }
-    if (reaction.internalState.wasSet[3])  rSo    = undefValue;
-    if (reaction.internalState.wasSet[4])  aSo    = undefValue;
-    if (reaction.internalState.wasSet[5])  rSoi   = undefValue;
-    if (reaction.internalState.wasSet[6])  aSoi   = undefValue;
-    if (reaction.internalState.wasSet[7])  rSi    = undefValue;
-    if (reaction.internalState.wasSet[8])  aSi    = undefValue;
-    if (reaction.internalState.wasSet[9]) {
+    if (reaction.internalState.wasSet[WasSet::SpinOrbitRadius])  rSo    = undefValue;
+    if (reaction.internalState.wasSet[WasSet::SpinOrbitDiffuseness])  aSo    = undefValue;
+    if (reaction.internalState.wasSet[WasSet::ImagSpinOrbitRadius])  rSoi   = undefValue;
+    if (reaction.internalState.wasSet[WasSet::ImagSpinOrbitDiffuseness])  aSoi   = undefValue;
+    if (reaction.internalState.wasSet[WasSet::SurfaceRadius])  rSi    = undefValue;
+    if (reaction.internalState.wasSet[WasSet::SurfaceDiffuseness])  aSi    = undefValue;
+    if (reaction.internalState.wasSet[WasSet::CoulombRadius]) {
         rC0    = undefValue;
         rC     = undefValue;
     }
-    if (reaction.internalState.wasSet[10]) rcProj   = undefValue;
-    if (reaction.internalState.wasSet[11]) rcTarget = undefValue;
+    if (reaction.internalState.wasSet[WasSet::ChargeRadiusProj]) chargeRadiusProj   = undefValue;
+    if (reaction.internalState.wasSet[WasSet::ChargeRadiusTarget]) chargeRadiusTarget = undefValue;
     // 12..16,29; source_potentials only writes 1..9). Both guards always false.
-    if (reaction.internalState.wasSet[12]) jProj     = reaction.internalState.notDefSentinel;
-    if (reaction.internalState.wasSet[13]) J      = reaction.internalState.notDefSentinel;
-    if (reaction.internalState.wasSet[14]) L      = NOTDEF_INT;
-    if (reaction.internalState.wasSet[15]) asymptopia = undefValue;
-    if (reaction.internalState.wasSet[16]) eLab   = undefValue;
+    if (reaction.internalState.wasSet[WasSet::JProj]) jProj     = reaction.internalState.notDefSentinel;
+    if (reaction.internalState.wasSet[WasSet::JTotal]) J      = reaction.internalState.notDefSentinel;
+    if (reaction.internalState.wasSet[WasSet::L]) L      = NOTDEF_INT;
+    if (reaction.internalState.wasSet[WasSet::Asymptopia]) asymptopia = undefValue;
+    if (reaction.internalState.wasSet[WasSet::ELab]) eLab   = undefValue;
     // RTPI and ATR..ATPI fields all gone. The corresponding wasSet[17..29]
     // odd/even slots are no longer set by anything (source_potentials SETPOT
     // tensor parameter loop was deleted with the VTR..VTPI cascade).
-    if (reaction.internalState.wasSet[29]) parity = 0;
+    if (reaction.internalState.wasSet[WasSet::Parity]) parity = 0;
 
     //
     // IF THIS IS INELASTIC SCATTERING, SET BACK TO FIRST CHANNEL
@@ -233,7 +233,7 @@ void Reaction::clearChannel(int channelIndex)
         }
         R     = reaction.kin.rScts[1];
         rI    = reaction.distortedWave.channel[1].rI;
-        rC    = reaction.kin.rcScts[1];
+        rC    = reaction.kin.coulombRadiusByChannel[1];
         A     = reaction.kin.aScts[1];
         aI    = reaction.distortedWave.channel[1].aI;
         V     = reaction.distortedWave.channel[1].v0R;

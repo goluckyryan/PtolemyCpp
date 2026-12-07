@@ -78,7 +78,7 @@ static double aitkenLagrange(double x, double stepInverse, const double* table, 
 
 // SAVE variables (persist across calls, shared between evaluateFormFactorImpl
 namespace {
-int scChannel;
+int scatteringChannel;
 int verbosity;
 int isOuterRadius;   // file-scope persistent flag (single TU).
 double rnScattering, rnCore, vOpt, aOpt;
@@ -91,7 +91,7 @@ static int evaluateFormFactorImpl(
 {
     // Locals
     double fP, fT, factor, delVNu, rScattering, rCore;
-    double pot, delVCore, delVScattering, delV, xCore, fCore, xScattering, fScattering;
+    double delVCore, delVScattering, delV, xCore, fCore, xScattering, fScattering;
     double rBound, vEffective;
     logical forceInterpolation;
 
@@ -136,10 +136,8 @@ static int evaluateFormFactorImpl(
     rCore = std::sqrt( ((reaction.boundState.data.s1-reaction.boundState.data.s2)*rA)*((reaction.boundState.data.s1-reaction.boundState.data.s2)*rA)
       + ((reaction.boundState.data.t1-reaction.boundState.data.t2)*rB)*((reaction.boundState.data.t1-reaction.boundState.data.t2)*rB)
       + 2*((reaction.boundState.data.s1-reaction.boundState.data.s2)*rA)*((reaction.boundState.data.t1-reaction.boundState.data.t2)*rB)*cosTheta );
-    vcsq12(rCore, pot, 3);
-    delVCore = pot;
-    vcsq12(rScattering, pot, scChannel);
-    delVScattering = pot;
+    delVCore = twoSphereCoulomb(rCore, 3);
+    delVScattering = twoSphereCoulomb(rScattering, scatteringChannel);
     delV = delVCore - delVScattering;
     if ((reaction.flags.nuConL == 3) && (aitkenOrder != 2)) {
         xCore = (rCore - rnCore) / aOpt;
@@ -206,12 +204,12 @@ static int evaluateFormFactorImpl(
 static void setupFormFactorsImpl(Reaction& reaction)
 {
     int i;
-    int zS1, zS2, zC1, zC2;
-    int needsCoreCorrection;
+    int scatteringCharge1, scatteringCharge2, coreCharge1, coreCharge2;
+    bool foldedInBothChannels;
     double temp, rRp, rRt;
     double factor;
     double amA3, amB3, amBgA3, amBgB3, power;
-    double rCcoP, rCcoT, rcpSct, rctSct;
+    double coreChargeRadiusProj, coreChargeRadiusTarget, scatteringChargeRadiusProj, scatteringChargeRadiusTarget;
 
     //
     // COMPUTE APPROPRIATE  V*PHI  AND STORE IT IN "VPHI".
@@ -290,11 +288,15 @@ static void setupFormFactorsImpl(Reaction& reaction)
     factor = 1;
 
     //
-    // FOLDED COULOMB POTENTIALS IN BOTH CHANNELS
+    // Core-core Coulomb term of the vertex potential. If both scattering
+    // channels use folded Coulomb (both charge spheres finite), the core's
+    // charge radius scales from the scattering target's as (A_core/A_target)^(1/3);
+    // otherwise the light particle's radius is included in the scaling.
     //
-    needsCoreCorrection = 0;
+    foldedInBothChannels = true;
     for (i = 1; i <= 2; i++) {
-        if ((reaction.kin.rcSctP[i] == 0) || (reaction.kin.rcSctT[i] == 0)) needsCoreCorrection = 1;
+        if ((reaction.kin.chargeRadiusProjByChannel[i] == 0) || (reaction.kin.chargeRadiusTargetByChannel[i] == 0))
+            foldedInBothChannels = false;
     }
 
     //
@@ -304,17 +306,17 @@ static void setupFormFactorsImpl(Reaction& reaction)
     if (reaction.boundState.data.phiSign != -1) {
 
         // STRIPPING ; PROJECTILE VERTEX
-        scChannel = 2;
-        zS1 = reaction.charges.zArray[2];
-        zS2 = reaction.charges.zArray[4];
-        zC1 = reaction.charges.zArray[2];
-        zC2 = reaction.charges.zArray[3];
-        factor = (needsCoreCorrection == 0) ? (amBgA3 / amBgB3)
+        scatteringChannel = 2;
+        scatteringCharge1 = reaction.charges.zArray[2];
+        scatteringCharge2 = reaction.charges.zArray[4];
+        coreCharge1 = reaction.charges.zArray[2];
+        coreCharge2 = reaction.charges.zArray[3];
+        factor = foldedInBothChannels ? (amBgA3 / amBgB3)
                                             : (amBgA3 + amB3) / (amBgB3 + amB3);
-        rcpSct = reaction.kin.rcSctP[2];
-        rctSct = reaction.kin.rcSctT[2];
-        rCcoP = rcpSct;
-        rCcoT = rctSct * factor;
+        scatteringChargeRadiusProj = reaction.kin.chargeRadiusProjByChannel[2];
+        scatteringChargeRadiusTarget = reaction.kin.chargeRadiusTargetByChannel[2];
+        coreChargeRadiusProj = scatteringChargeRadiusProj;
+        coreChargeRadiusTarget = scatteringChargeRadiusTarget * factor;
         isOuterRadius = TRUE_F;
         if (reaction.flags.nuConL == 3) {
             rnScattering = reaction.kin.rScts[2];
@@ -327,17 +329,17 @@ static void setupFormFactorsImpl(Reaction& reaction)
     //
     // PICK-UP ; PROJECTILE VERTEX
     //
-        scChannel = 1;
-        zS1 = reaction.charges.zArray[1];
-        zS2 = reaction.charges.zArray[3];
-        zC1 = reaction.charges.zArray[1];
-        zC2 = reaction.charges.zArray[4];
-        factor = (needsCoreCorrection == 0) ? (amBgB3 / amBgA3)
+        scatteringChannel = 1;
+        scatteringCharge1 = reaction.charges.zArray[1];
+        scatteringCharge2 = reaction.charges.zArray[3];
+        coreCharge1 = reaction.charges.zArray[1];
+        coreCharge2 = reaction.charges.zArray[4];
+        factor = foldedInBothChannels ? (amBgB3 / amBgA3)
                                             : (amBgB3 + amA3) / (amBgA3 + amA3);
-        rcpSct = reaction.kin.rcSctP[1];
-        rctSct = reaction.kin.rcSctT[1];
-        rCcoP = rcpSct;
-        rCcoT = rctSct * factor;
+        scatteringChargeRadiusProj = reaction.kin.chargeRadiusProjByChannel[1];
+        scatteringChargeRadiusTarget = reaction.kin.chargeRadiusTargetByChannel[1];
+        coreChargeRadiusProj = scatteringChargeRadiusProj;
+        coreChargeRadiusTarget = scatteringChargeRadiusTarget * factor;
         isOuterRadius = FALSE_F;
         if (reaction.flags.nuConL == 3) {
             rnScattering = reaction.kin.rScts[1];
@@ -349,15 +351,15 @@ static void setupFormFactorsImpl(Reaction& reaction)
 
     //
     //
-    setVsq(rCcoP, rCcoT, zC1, zC2, 3);
+    setupTwoSphereCoulomb(coreChargeRadiusProj, coreChargeRadiusTarget, coreCharge1, coreCharge2, 3);
 
     if (verbosity <= 4) return;
     std::printf("\n  ++++ SETRS ++++\n   CHANNEL %2d(Z1,Z2) = ( %2d %2d )\n"
       "     CORE  (Z1,Z2) = (%2d %2d) NUCONL = %2d\n",
-      scChannel, zS1, zS2, zC1, zC2, reaction.flags.nuConL);
+      scatteringChannel, scatteringCharge1, scatteringCharge2, coreCharge1, coreCharge2, reaction.flags.nuConL);
     std::printf("   SCATTERING :(RT,RP) = %12.6g %12.6g(COULOMB)\n"
       "   CORE :(RT,RP) = %12.6g %12.6g(COULOMB)\n",
-      rcpSct, rctSct, rCcoT, rCcoP);
+      scatteringChargeRadiusProj, scatteringChargeRadiusTarget, coreChargeRadiusTarget, coreChargeRadiusProj);
     if (reaction.flags.nuConL != 3) return;
     std::printf("\n   (rnScattering,rnCore)=%12.6g %12.6g\n"
       "   (-V,A)=(%12.6g %12.6g %12.6g)\n",
